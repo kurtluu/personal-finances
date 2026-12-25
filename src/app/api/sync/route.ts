@@ -1,7 +1,7 @@
 import { api, ApiError, bodyOf } from "@/lib/api";
 import { getDb } from "@/lib/db";
 import { disconnectPlaidItem } from "@/lib/plaid";
-import { resetDemo, syncNow, syncStatus } from "@/lib/sync";
+import { clearPlaidConfig, resetDemo, savePlaidConfig, syncNow, syncStatus } from "@/lib/sync";
 
 export function GET() {
   return api(() => syncStatus(getDb()));
@@ -17,6 +17,8 @@ export function POST(request: Request) {
       return syncStatus(db);
     }
     if (body.action === "reset_demo") return resetDemo(db);
+    if (body.action === "save_plaid_config") return savePlaidConfig(db, body);
+    if (body.action === "clear_plaid_config") return clearPlaidConfig(db);
     if (body.action === "disconnect_plaid") {
       const result = await disconnectPlaidItem(db, body.itemId);
       return { ...syncStatus(db), ...result };

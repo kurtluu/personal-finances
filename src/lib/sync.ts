@@ -1,4 +1,5 @@
 import { evaluateAlerts } from "./alerts";
+import { ApiError } from "./api";
 import { type Db, isDemo, getDb } from "./db";
 import { plaidConfig, syncWithPlaid } from "./plaid";
 import { detectRecurringSchedules } from "./recurring";
@@ -13,8 +14,36 @@ export function syncStatus(db: Db) {
     last_synced_at: string | null; auto_sync_enabled: number; sync_mode: string;
   };
   const items = db.prepare("SELECT item_id, institution_name, last_synced_at, status, product FROM plaid_items ORDER BY id").all();
-  const config = plaidConfig();
-  return { ...state, sync_mode: config?.mode ?? state.sync_mode, configured: !!config, items, demo: isDemo(db) };
+  const config = plaidConfig(db);
+  return {
+    ...state, sync_mode: config?.mode ?? state.sync_mode, configured: !!config,
+    config_source: config?.source ?? null, plaid_env: config?.mode ?? "sandbox",
+    plaid_client_id: config?.source === "local" ? config.clientId : null,
+    items, demo: isDemo(db),
+  };
+}
+
+export function savePlaidConfig(db: Db, { clientId, secret, env }: Record<string, unknown>) {
+  if (typeof clientId !== "string" || !clientId.trim()) throw new ApiError("Enter your Plaid Client ID.");
+  if (secret !== undefined && typeof secret !== "string") throw new ApiError("Enter a valid Plaid Secret.");
+  if (env !== "sandbox" && env !== "limited_production") throw new ApiError("Choose Test Mode or Real Accounts.");
+  db.transaction(() => {
+    const existing = db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get() as { secret: string } | undefined;
+    const nextSecret = secret?.trim() || existing?.secret;
+    if (!nextSecret) throw new ApiError("Enter your Plaid Secret.");
+    if (db.prepare("SELECT 1 FROM plaid_items WHERE mode <> ? LIMIT 1").get(env)) {
+      throw new ApiError("This mode does not match your linked accounts. Choose their current mode or disconnect them before switching.", 409);
+    }
+    db.prepare(`INSERT INTO plaid_settings (id, client_id, secret, env) VALUES (1, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET client_id=excluded.client_id, secret=excluded.secret,
+      env=excluded.env, updated_at=CURRENT_TIMESTAMP`).run(clientId.trim(), nextSecret, env);
+  }).immediate();
+  return syncStatus(db);
+}
+
+export function clearPlaidConfig(db: Db) {
+  db.prepare("DELETE FROM plaid_settings WHERE id=1").run();
+  return syncStatus(db);
 }
 
 export function syncNow(db: Db) {
