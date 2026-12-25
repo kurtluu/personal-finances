@@ -1,0 +1,9 @@
+services:
+  app:
+    build: .
+    ports:
+      - "127.0.0.1:3000:3000"
+      # For Tailscale, keep this mapping and run tailscale serve 3000 on the host.
+      # For direct LAN access, replace 127.0.0.1 with the host's private LAN IP.
+    volumes:
+      - "./data:/app/data"
