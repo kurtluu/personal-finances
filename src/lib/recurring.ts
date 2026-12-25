@@ -53,6 +53,7 @@ export function advanceRenewal(anchor: string, cadence: Cadence, count = 1, anch
 }
 
 function matchMonthlyBillingDate(dates: string[]) {
+  const maxDay = dates.reduce((max, date) => Math.max(max, toDate(date).getUTCDate()), 0);
   let best: { date: string; anchorDay: number; shifts: number } | null = null;
   for (const firstMonth of [-1, 0, 1]) {
     for (let anchorDay = 1; anchorDay <= 31; anchorDay++) {
@@ -64,7 +65,8 @@ function matchMonthlyBillingDate(dates: string[]) {
         const weekday = toDate(expected).getUTCDay();
         return (weekday === 6 && (date === addDays(expected, -1) || date === addDays(expected, 2))) ||
           (weekday === 0 && (date === addDays(expected, -2) || date === addDays(expected, 1)));
-      }) && (!best || shifts < best.shifts)) {
+      }) && (!best || shifts < best.shifts ||
+        (shifts === best.shifts && anchorDay <= maxDay && anchorDay > best.anchorDay))) {
         const date = advanceRenewal(dates[0], "monthly", firstMonth + dates.length - 1, anchorDay);
         best = { date, anchorDay, shifts };
       }

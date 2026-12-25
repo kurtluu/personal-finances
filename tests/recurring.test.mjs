@@ -137,6 +137,21 @@ test("a first-of-month charge posted in February does not create a phantom March
   assert.deepEqual(events("2026-03", "Thirtieth of the Month"), ["2026-03-30"]);
 });
 
+test("equally good monthly weekend-shift matches preserve the observed month-end anchor", t => {
+  const db = recurringDb(t);
+  db.prepare("DELETE FROM transactions WHERE source='demo'").run();
+  const account = db.prepare("SELECT id FROM accounts WHERE source='demo' LIMIT 1").get().id;
+  const insert = db.prepare(`INSERT INTO transactions
+    (account_id, date, merchant_name, description, amount, category, original_category, source)
+    VALUES (?, ?, 'Month-end Membership', '', 45, 'Memberships', 'Memberships', 'demo')`);
+  for (const date of ["2026-08-31", "2026-09-30", "2026-10-30", "2026-11-30"]) insert.run(account, date);
+  assert.equal(detectRecurringSchedules(db).detectedCount, 1);
+  assert.equal(getRecurringData(db, "2026-12").schedules[0].nextRenewalDate, "2026-12-31");
+  const { renewalAnchorDay } = db.prepare(`SELECT renewal_anchor_day AS renewalAnchorDay
+    FROM recurring_schedules WHERE source='demo' AND merchant_name='Month-end Membership'`).get();
+  assert.equal(renewalAnchorDay, 31);
+});
+
 test("calendar projects clamped renewals and detection preserves edited or paused schedules", t => {
   const db = recurringDb(t);
   const account = db.prepare("SELECT id FROM accounts WHERE source='demo' LIMIT 1").get().id;
