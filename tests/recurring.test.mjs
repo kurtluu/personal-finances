@@ -36,6 +36,22 @@ test("cadence inference clusters distinct dates with reasonable drift", () => {
   assert.equal(inferCadence(["2026-01-01", "2026-01-07", "2026-02-06"]), null);
 });
 
+test("monthly charge inference accepts only calendar-aligned weekend shifts outside the usual tolerance", () => {
+  const options = { allowWeekendShifts: true };
+  const dates = ["2024-12-06", "2025-01-08", "2025-02-10", "2025-03-07"];
+  assert.equal(inferCadence(dates), null);
+  assert.equal(inferCadence(dates, options), "monthly");
+  assert.equal(inferCadence(["2024-11-29", "2025-01-01", "2025-02-03", "2025-02-28"], options), "monthly");
+  assert.equal(inferCadence(["2026-11-30", "2026-12-30", "2027-02-01", "2027-02-26"], options), "monthly");
+  for (const irregular of [
+    [...dates.slice(0, -1), "2025-03-06"],
+    [...dates.slice(0, -1), "2025-05-08"],
+    ["2025-01-08", "2025-02-12", "2025-03-19"],
+    ["2025-01-08", "2025-02-30"],
+    [],
+  ]) assert.equal(inferCadence(irregular, options), null);
+});
+
 test("UTC renewals clamp February, restore anchor days, and cross years", () => {
   assert.equal(advanceRenewal("2024-01-31", "monthly"), "2024-02-29");
   assert.equal(advanceRenewal("2025-01-31", "monthly"), "2025-02-28");
@@ -67,6 +83,26 @@ function recurringDb(t) {
   });
   return db;
 }
+
+test("weekend-shifted membership charges create a monthly bill but irregular charges do not", t => {
+  const db = recurringDb(t);
+  db.prepare("DELETE FROM transactions WHERE source='demo'").run();
+  const account = db.prepare("SELECT id FROM accounts WHERE source='demo' LIMIT 1").get().id;
+  const insert = db.prepare(`INSERT INTO transactions
+    (account_id, date, merchant_name, description, amount, category, original_category, source)
+    VALUES (?, ?, ?, '', 45, 'Memberships', 'Memberships', 'demo')`);
+  for (const date of ["2025-10-31", "2025-11-28", "2025-12-31", "2026-02-02"]) {
+    insert.run(account, date, "Gym Membership");
+    insert.run(account, date, "Fitness Drop-ins");
+  }
+  insert.run(account, "2026-02-27", "Gym Membership");
+  insert.run(account, "2026-02-26", "Fitness Drop-ins");
+
+  assert.equal(detectRecurringSchedules(db).detectedCount, 1);
+  assert.deepEqual(getRecurringData(db, "2026-03").schedules.map(row =>
+    [row.merchantName, row.kind, row.cadence, row.lastChargedDate]),
+  [["Gym Membership", "bill", "monthly", "2026-02-27"]]);
+});
 
 test("calendar projects clamped renewals and detection preserves edited or paused schedules", t => {
   const db = recurringDb(t);

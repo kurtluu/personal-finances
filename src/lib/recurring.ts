@@ -52,7 +52,22 @@ export function advanceRenewal(anchor: string, cadence: Cadence, count = 1, anch
   return dateString(date);
 }
 
-export function inferCadence(dates: string[]): Cadence | null {
+function matchesWeekendShiftedMonthly(dates: string[]) {
+  for (const firstMonth of [-1, 0, 1]) {
+    for (let anchorDay = 1; anchorDay <= 31; anchorDay++) {
+      if (dates.every((date, index) => {
+        const expected = advanceRenewal(dates[0], "monthly", firstMonth + index, anchorDay);
+        if (date === expected) return true;
+        const weekday = toDate(expected).getUTCDay();
+        return (weekday === 6 && (date === addDays(expected, -1) || date === addDays(expected, 2))) ||
+          (weekday === 0 && (date === addDays(expected, -2) || date === addDays(expected, 1)));
+      })) return true;
+    }
+  }
+  return false;
+}
+
+export function inferCadence(dates: string[], { allowWeekendShifts = false } = {}): Cadence | null {
   const ordered: string[] = [];
   const shortestCadence = cadences.weekly.days - cadences.weekly.tolerance;
   for (const date of [...new Set(dates.filter(validDate))].sort()) {
@@ -73,7 +88,7 @@ export function inferCadence(dates: string[]): Cadence | null {
     const matches = (gap: number) => Math.abs(gap - days) <= tolerance;
     return matches(median) && matches(intervals[intervals.length - 1]) &&
       intervals.filter(matches).length > intervals.length / 2;
-  }) ?? null;
+  }) ?? (allowWeekendShifts && matchesWeekendShiftedMonthly(ordered) ? "monthly" : null);
 }
 
 export function priceHike(amount: number, previousAmount: number | null, isVariable: boolean) {
@@ -133,7 +148,7 @@ export function detectRecurringSchedules(db: Db, sourceOverride?: Source) {
         const eligible = [...byDate.values()];
         const latest = eligible[eligible.length - 1];
         if (candidate && latest.date <= candidate.latest.date) continue;
-        const cadence = inferCadence([...byDate.keys()]);
+        const cadence = inferCadence([...byDate.keys()], { allowWeekendShifts: true });
         if (cadence) candidate = { eligible, latest, cadence };
       }
       if (!candidate) continue;
