@@ -65,7 +65,7 @@ function TransactionTotals({ count: matches, inflows, outflows, net }: Transacti
   </dl>;
 }
 
-export default function Transactions({ initialCategory, initialPeriod }: { initialCategory: string; initialPeriod?: string }) {
+export default function Transactions({ initialCategory, initialPeriod, initialIncludeHidden = false }: { initialCategory: string; initialPeriod?: string; initialIncludeHidden?: boolean }) {
   const { transactionsPeriod, setSelectedTransactionsPeriod, version, refresh } = useFinance();
   useEffect(() => {
     if (initialPeriod) setSelectedTransactionsPeriod(initialPeriod);
@@ -74,7 +74,7 @@ export default function Transactions({ initialCategory, initialPeriod }: { initi
   const [category, setCategory] = useState<string>(canonicalCategory(initialCategory) ?? "");
   const [account, setAccount] = useState("");
   const [search, setSearch] = useState("");
-  const [hidden, setHidden] = useState(false);
+  const [hidden, setHidden] = useState(initialIncludeHidden);
   const [returned, setReturned] = useState(false);
   const [tag, setTag] = useState("");
   const [editingTags, setEditingTags] = useState<number>();

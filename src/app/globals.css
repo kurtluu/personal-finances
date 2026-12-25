@@ -43,6 +43,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .page-heading p:not(.eyebrow), .panel-heading p { color: var(--muted); font-size: 13px; line-height: 1.55; }
 .export-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 23px; }
 .export-heading .page-heading { margin-bottom: 0; }
+.overview-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .export-links, .manual-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .record-list .manual-account { flex-wrap: wrap; padding-block: 6px; }
 .manual-account strong { overflow-wrap: anywhere; }

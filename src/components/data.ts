@@ -43,7 +43,7 @@ export function useResource<T>(path: string, version = 0) {
 }
 
 export type Dashboard = {
-  demo: boolean; month: string; availableMonths: string[]; range: TransactionRange | null; year: string | null;
+  demo: boolean; month: string; availableMonths: string[]; range: TransactionRange | null; year: string | null; includeHidden: boolean;
   kpis: { spending: number; previousPeriodSpending: number; priorPeriodsAverage: number; income: number; cashFlow: number };
   spendByCategory: { category: string; current: number; previousPeriod: number; priorPeriodsAverage: number }[];
   spendOverTime: { monthly: { month: string; spending: number; income: number }[]; daily: { date: string; spending: number }[] };

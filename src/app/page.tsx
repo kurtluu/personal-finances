@@ -23,7 +23,10 @@ function Comparison({ current, previous, label }: { current: number; previous: n
 
 export default function Home() {
   const { overviewPeriod, version } = useFinance();
-  const query = new URLSearchParams(periodQuery(overviewPeriod)).toString();
+  const [includeHidden, setIncludeHidden] = useState(false);
+  const params = new URLSearchParams(periodQuery(overviewPeriod));
+  if (includeHidden) params.set("includeHidden", "true");
+  const query = params.toString();
   const { data, error } = useResource<Dashboard>(query ? `dashboard?${query}` : "dashboard", version);
   const [daily, setDaily] = useState(false);
   const [highlight, setHighlight] = useState<string>();
@@ -42,12 +45,18 @@ export default function Home() {
   const trend = daily ? data?.spendOverTime.daily.map(row => ({ label: multiMonth ? row.date : row.date.slice(-2), spending: running += row.spending })) :
     data?.spendOverTime.monthly.map(row => ({ label: monthLabel(row.month, !range), spending: row.spending }));
   return <>
-    <div className="export-heading"><PageHeading eyebrow="SPENDING INTELLIGENCE" title="Spending Overview" description="Know where your money goes, what’s changed, and what keeps coming back." /><ExportLinks type="dashboard" query={query} /></div>
+    <div className="export-heading">
+      <PageHeading eyebrow="SPENDING INTELLIGENCE" title="Spending Overview" description="Know where your money goes, what’s changed, and what keeps coming back." />
+      <div className="overview-actions">
+        <label className="checkbox"><input type="checkbox" checked={includeHidden} onChange={e => setIncludeHidden(e.target.checked)} />Show hidden CC payments &amp; transfers</label>
+        <ExportLinks type="dashboard" query={query} />
+      </div>
+    </div>
     <Feedback error={error} />
     {!data ? !error && <Loading /> : <>
       <SafeToSpend budget={data.budget} pinned={multiMonth || data.budget.month !== data.month}><Link className="button" href="/budgets">Manage budgets</Link></SafeToSpend>
       <div className="stats-grid">
-        <Stat label="TOTAL SPEND" value={money(data.kpis.spending)} detail={`${data.hidden.count} transfers, payments & exclusions hidden`} />
+        <Stat label="TOTAL SPEND" value={money(data.kpis.spending)} detail={includeHidden ? "Including hidden CC payments & transfers" : `${data.hidden.count} transfers, payments & exclusions hidden`} />
         {compare && <>
           <Comparison label={`VS. ${previousLabel.toUpperCase()}`} current={data.kpis.spending} previous={data.kpis.previousPeriodSpending} />
           <Comparison label={`VS. ${averageLabel.toUpperCase()}`} current={data.kpis.spending} previous={data.kpis.priorPeriodsAverage} />
@@ -68,7 +77,7 @@ export default function Home() {
           <div className={compare ? "category-table" : "category-table category-table-current"}>
             <div className="category-head"><span>Category</span><span>Current</span>{compare && <><span>{previousLabel}</span><span>{multiMonth ? averageLabel : "3-mo avg."}</span></>}</div>
             {categoryData.map(row => <div className="category-row" key={row.category}>
-              <Link className="category-link" href={{ pathname: "/transactions", query: { category: row.category, ...periodQuery(drilldown) } }}><CategoryDot color={row.fill} />{row.category}</Link>
+              <Link className="category-link" href={{ pathname: "/transactions", query: { category: row.category, ...periodQuery(drilldown), ...(includeHidden && { includeHidden: "true" }) } }}><CategoryDot color={row.fill} />{row.category}</Link>
               {(compare ? [row.current, row.previousPeriod, row.priorPeriodsAverage] : [row.current]).map((amount, j) => <div key={j}><span>{money(amount)}</span><i className="bar-track"><b style={{ width: `${Math.max(0, amount) / max * 100}%`, background: row.fill, opacity: 1 - .26 * j }} /></i></div>)}
             </div>)}
           </div>
