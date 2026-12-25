@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -9,12 +10,19 @@ import Database from "better-sqlite3";
 import ts from "typescript";
 
 const dir = mkdtempSync(join(tmpdir(), "personal-finances-test-"));
+const dbPath = join(dir, "test.db");
+delete process.env.APP_ENCRYPTION_KEY;
+const cryptoSource = readFileSync(new URL("../src/lib/crypto.ts", import.meta.url), "utf8");
+const { outputText: cryptoModule } = ts.transpileModule(cryptoSource, { compilerOptions: { module: ts.ModuleKind.ESNext } });
+const { decryptSecret, encryptSecret, ensureEncryptionKey, isEncrypted } = await import(
+  `data:text/javascript;base64,${Buffer.from(cryptoModule).toString("base64")}`
+);
 let child, address, log = "";
 
 async function startServer() {
   log = "";
   child = spawn(process.execPath, ["node_modules/next/dist/bin/next", "dev", "-H", "127.0.0.1", "-p", "0"], {
-    env: { ...process.env, FINANCES_DB_PATH: join(dir, "test.db"), PLAID_CLIENT_ID: "", PLAID_SECRET: "", NEXT_TELEMETRY_DISABLED: "1",
+    env: { ...process.env, FINANCES_DB_PATH: dbPath, APP_ENCRYPTION_KEY: "", PLAID_CLIENT_ID: "", PLAID_SECRET: "", NEXT_TELEMETRY_DISABLED: "1",
       ALERTS_SLACK_WEBHOOK_URL: "", ALERTS_NTFY_URL: "", ALERTS_RESEND_API_KEY: "", ALERTS_EMAIL_TO: "", ALERTS_EMAIL_FROM: "" },
   });
   for (const stream of [child.stdout, child.stderr]) stream.on("data", chunk => { log += chunk; });
@@ -51,6 +59,84 @@ async function request(path, method = "GET", body, expected = 200) {
   assert.equal(res.status, expected, `${method} ${path}: ${JSON.stringify(json)}`);
   return json;
 }
+
+test("password lock protects pages and APIs, rotates sessions on password change, and can be disabled", async () => {
+  const password = "fixture password";
+  const replacement = "updated fixture password";
+  const rejected = { error: "Authentication required." };
+  const send = (path, { body, cookie, headers } = {}) => fetch(address + path, {
+    method: body ? "POST" : "GET", redirect: "manual",
+    headers: { ...(body && { "Content-Type": "application/json" }), ...(cookie && { Cookie: cookie }), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const auth = async (body, expected, options) => {
+    const res = await send("/api/auth", { body, ...options });
+    const data = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(data));
+    return { data, cookie: res.headers.get("set-cookie") };
+  };
+  const getSession = (header, secure = false) => {
+    assert.match(header, /^pf_session=[^;]+/);
+    for (const attribute of [/; Path=\//i, /; HttpOnly/i, /; SameSite=lax/i, /; Max-Age=604800/i]) assert.match(header, attribute);
+    assert.equal(/; Secure/i.test(header), secure);
+    return header.split(";")[0];
+  };
+  const protectedApi = async (cookie, expected) => {
+    const response = await send("/api/dashboard", { cookie });
+    assert.equal(response.status, expected);
+    if (expected === 401) assert.deepEqual(await response.json(), rejected);
+  };
+
+  try {
+    assert.deepEqual((await auth(undefined, 200)).data, { enabled: false, authenticated: true });
+    await protectedApi(undefined, 200);
+    await auth({ action: "enable", password }, 403, { headers: { "Sec-Fetch-Site": "cross-site" } });
+    await auth({ action: "enable", password: "short" }, 400);
+    const enabled = await auth({ action: "enable", password }, 200);
+    assert.deepEqual(enabled.data, { enabled: true, authenticated: true });
+    const session = getSession(enabled.cookie);
+    assert.deepEqual((await auth(undefined, 200)).data, { enabled: true, authenticated: false });
+    await protectedApi(undefined, 401);
+    await protectedApi(session + "x", 401);
+    assert.equal((await send("/api/sync", { body: { action: "reset_demo" } })).status, 401);
+    const page = await send("/settings");
+    assert.equal(page.status, 307);
+    assert.equal(new URL(page.headers.get("location"), address).pathname, "/unlock");
+    assert.equal((await send("/unlock")).status, 200);
+    assert.equal((await send("/icon.svg")).status, 200);
+    await protectedApi(session, 200);
+    assert.equal((await send("/settings", { cookie: session })).status, 200);
+
+    await auth({ action: "enable", password }, 409);
+    assert.deepEqual((await auth({ action: "login", password: "wrong password" }, 401)).data, { error: "Incorrect password." });
+    const login = await auth({ action: "login", password }, 200, { headers: { "X-Forwarded-Proto": "https" } });
+    const loginSession = getSession(login.cookie, true);
+    await protectedApi(loginSession, 200);
+    await auth({ action: "change_password", currentPassword: password, newPassword: replacement }, 401);
+    await auth({ action: "change_password", currentPassword: "wrong", newPassword: replacement }, 401, { cookie: loginSession });
+    const changed = await auth({ action: "change_password", currentPassword: password, newPassword: replacement }, 200, { cookie: loginSession });
+    const newSession = getSession(changed.cookie);
+    await protectedApi(session, 401);
+    await protectedApi(loginSession, 401);
+    await protectedApi(newSession, 200);
+    await auth({ action: "login", password }, 401);
+    const logout = await auth({ action: "logout" }, 200, { cookie: newSession });
+    assert.match(logout.cookie, /^pf_session=;.*Max-Age=0/i);
+    assert.deepEqual(logout.data, { enabled: true, authenticated: false });
+    await protectedApi(undefined, 401);
+    await auth({ action: "disable", currentPassword: replacement }, 401);
+    const relogin = getSession((await auth({ action: "login", password: replacement }, 200)).cookie);
+    await auth({ action: "disable", currentPassword: password }, 401, { cookie: relogin });
+    const disabled = await auth({ action: "disable", currentPassword: replacement }, 200, { cookie: relogin });
+    assert.match(disabled.cookie, /^pf_session=;.*Max-Age=0/i);
+    assert.deepEqual(disabled.data, { enabled: false, authenticated: true });
+    await protectedApi(undefined, 200);
+  } finally {
+    const db = new Database(dbPath);
+    db.exec("UPDATE auth_settings SET enabled=0, password_hash=NULL, session_secret=NULL, session_version=session_version+1 WHERE id=1");
+    db.close();
+  }
+});
 
 test("alerts API validates settings and actions and scopes the inbox, status changes, and demo reset", async () => {
   const initial = await request("alerts");
@@ -1140,6 +1226,84 @@ test("sync can toggle, run without credentials, and reset demo", async () => {
   await request("plaid/exchange", "POST", { itemId: "" }, 400);
 });
 
+test("Plaid encryption creates a private local key, authenticates ciphertext, and accepts key overrides", () => {
+  const keyDir = mkdtempSync(join(dir, "keys-"));
+  const keyPath = join(keyDir, ".encryption-key");
+  const path = join(keyDir, "fixture.db");
+  const original = process.env.APP_ENCRYPTION_KEY;
+  try {
+    const bytes = Buffer.alloc(32, 42);
+    for (const key of [bytes.toString("hex"), bytes.toString("base64"), bytes.toString("base64").replace(/=$/, "")]) {
+      process.env.APP_ENCRYPTION_KEY = key;
+      assert.deepEqual(ensureEncryptionKey(path), bytes);
+    }
+    process.env.APP_ENCRYPTION_KEY = "fixture passphrase";
+    assert.deepEqual(ensureEncryptionKey(path), createHash("sha256").update(process.env.APP_ENCRYPTION_KEY).digest());
+    assert.equal(existsSync(keyPath), false);
+    delete process.env.APP_ENCRYPTION_KEY;
+
+    const secret = "fixture secret with unicode ☃";
+    const stored = encryptSecret(secret, path);
+    assert.equal(isEncrypted(stored), true);
+    assert.equal(isEncrypted(secret), false);
+    assert.notEqual(encryptSecret(secret, path), stored);
+    assert.equal(decryptSecret(stored, path), secret);
+    assert.equal(decryptSecret(encryptSecret("", path), path), "");
+    assert.match(readFileSync(keyPath, "utf8"), /^[a-f0-9]{64}$/);
+    assert.equal(statSync(keyPath).mode & 0o777, 0o600);
+    const [prefix, version, iv, tag, ciphertext] = stored.split(":");
+    assert.equal(Buffer.from(iv, "base64").length, 12);
+    assert.equal(Buffer.from(tag, "base64").length, 16);
+    const changed = Buffer.from(ciphertext, "base64");
+    changed[0] ^= 1;
+    assert.throws(() => decryptSecret([prefix, version, iv, tag, changed.toString("base64")].join(":"), path));
+    assert.throws(() => decryptSecret(secret, path), /Invalid encrypted secret/);
+    process.env.APP_ENCRYPTION_KEY = bytes.toString("hex");
+    assert.throws(() => decryptSecret(stored, path));
+  } finally {
+    if (original === undefined) delete process.env.APP_ENCRYPTION_KEY;
+    else process.env.APP_ENCRYPTION_KEY = original;
+    rmSync(keyDir, { recursive: true, force: true });
+  }
+});
+
+test("opening an existing database migrates plaintext Plaid credentials and tokens only once", async () => {
+  await stopServer();
+  const secret = "legacy-fixture-plaid-secret";
+  const token = "legacy-fixture-access-token";
+  const db = new Database(dbPath);
+  const readSecret = () => db.prepare("SELECT secret FROM plaid_settings WHERE id=1").pluck().get();
+  const readToken = () => db.prepare("SELECT access_token FROM plaid_items WHERE item_id='legacy-item'").pluck().get();
+  try {
+    db.prepare("INSERT INTO plaid_settings (id, client_id, secret) VALUES (1, 'legacy-client', ?)").run(secret);
+    db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)
+      VALUES ('legacy-item', 'Fixture', ?, 'transactions', 'sandbox')`).run(token);
+    db.pragma("wal_checkpoint(TRUNCATE)");
+    assert.equal(readSecret(), secret);
+    assert.equal(readToken(), token);
+    await startServer();
+    assert.equal((await request("sync")).configured, true);
+    const [encryptedSecret, encryptedToken] = [readSecret(), readToken()];
+    assert.equal(decryptSecret(encryptedSecret, dbPath), secret);
+    assert.equal(decryptSecret(encryptedToken, dbPath), token);
+    for (const suffix of ["", "-wal"]) {
+      const path = dbPath + suffix;
+      if (existsSync(path)) {
+        assert.equal(readFileSync(path).includes(secret), false);
+        assert.equal(readFileSync(path).includes(token), false);
+      }
+    }
+    await stopServer();
+    await startServer();
+    assert.equal((await request("sync")).configured, true);
+    assert.equal(readSecret(), encryptedSecret);
+    assert.equal(readToken(), encryptedToken);
+  } finally {
+    db.exec("DELETE FROM plaid_settings WHERE id=1; DELETE FROM plaid_items WHERE item_id='legacy-item';");
+    db.close();
+  }
+});
+
 test("Plaid configuration can be saved, edited, and removed without exposing its secret", async () => {
   const fixtureSecret = "test-only-plaid-secret";
   const save = (body, expected) => request("sync", "POST", { action: "save_plaid_config", ...body }, expected);
@@ -1156,9 +1320,11 @@ test("Plaid configuration can be saved, edited, and removed without exposing its
   try {
     assertStatus(await save({ clientId: " test-client ", secret: fixtureSecret, env: "sandbox" }), "local", "sandbox", "test-client");
     assertStatus(await request("sync"), "local", "sandbox", "test-client");
-    assert.equal(db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get().secret, fixtureSecret);
+    const encrypted = db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get().secret;
+    assert.equal(isEncrypted(encrypted), true);
+    assert.equal(decryptSecret(encrypted, dbPath), fixtureSecret);
     assertStatus(await save({ clientId: "updated-client", secret: " ", env: "limited_production" }), "local", "limited_production", "updated-client");
-    assert.equal(db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get().secret, fixtureSecret);
+    assert.equal(db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get().secret, encrypted);
     assertStatus(await clear(), null, "sandbox", null);
     assertStatus(await clear(), null, "sandbox", null);
     assert.equal(db.prepare("SELECT id FROM plaid_settings").get(), undefined);
@@ -1189,7 +1355,7 @@ test("Plaid configuration rejects missing credentials, invalid modes, and modes 
 test("disconnect removes only the selected Plaid item and its data, even without credentials", async () => {
   const db = new Database(join(dir, "test.db"));
   const insertItem = db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)
-    VALUES (?, 'Test Bank', 'fixture-token', 'transactions', 'sandbox')`);
+    VALUES (?, 'Test Bank', ?, 'transactions', 'sandbox')`);
   const insertAccount = db.prepare(`INSERT INTO accounts (name, institution, type, source, plaid_item_id)
     VALUES ('Test Bank', 'Test Bank', ?, ?, ?)`);
   const insertTransaction = db.prepare(`INSERT INTO transactions
@@ -1202,8 +1368,8 @@ test("disconnect removes only the selected Plaid item and its data, even without
   const demo = ["accounts", "transactions", "net_worth_snapshots"].map(demoRows);
   const disconnect = (itemId, expected = 200) => request("sync", "POST", { action: "disconnect_plaid", itemId }, expected);
   try {
-    insertItem.run("disconnect-target");
-    insertItem.run("disconnect-other");
+    insertItem.run("disconnect-target", encryptSecret("fixture-token", db.name));
+    insertItem.run("disconnect-other", encryptSecret("other-fixture-token", db.name));
     for (const [type, source, itemId] of [
       ["checking", "plaid", "disconnect-target"],
       ["investment", "plaid", "disconnect-target"],

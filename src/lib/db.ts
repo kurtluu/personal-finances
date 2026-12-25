@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { canonicalCategory, detectCategory, detectKnownCategory } from "./categories";
 import { cardCatalog } from "./card-catalog";
+import { encryptSecret, isEncrypted } from "./crypto";
 import { normalizeMerchantName } from "./merchants";
 import { detectRecurringSchedules } from "./recurring";
 import { backfillCardCatalog, seedDemo, seedDemoBudgets, seedCards, seedDemoEvents, seedDemoGoals, seedDemoHoldings, seedDemoStatements } from "./seed";
@@ -102,6 +103,14 @@ CREATE TABLE IF NOT EXISTS plaid_items (
   id INTEGER PRIMARY KEY, item_id TEXT NOT NULL UNIQUE, institution_name TEXT NOT NULL,
   access_token TEXT NOT NULL, cursor TEXT, last_synced_at TEXT, status TEXT NOT NULL DEFAULT 'linked',
   product TEXT NOT NULL, mode TEXT NOT NULL, last_error_code TEXT, last_error_at TEXT
+);
+CREATE TABLE IF NOT EXISTS auth_settings (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  password_hash TEXT,
+  session_secret TEXT,
+  session_version INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL CHECK(source IN ('demo','real')),
@@ -291,6 +300,24 @@ function migrateAccountTypes(db: Db) {
   }
 }
 
+function migratePlaintextSecrets(db: Db, path: string) {
+  let migrated = false;
+  const settings = db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get() as { secret: string } | undefined;
+  if (settings && !isEncrypted(settings.secret)) {
+    db.prepare("UPDATE plaid_settings SET secret=? WHERE id=1").run(encryptSecret(settings.secret, path));
+    migrated = true;
+  }
+  const items = db.prepare("SELECT id, access_token FROM plaid_items").all() as { id: number; access_token: string }[];
+  const update = db.prepare("UPDATE plaid_items SET access_token=? WHERE id=?");
+  for (const item of items) {
+    if (!isEncrypted(item.access_token)) {
+      update.run(encryptSecret(item.access_token, path), item.id);
+      migrated = true;
+    }
+  }
+  return migrated;
+}
+
 export function getDb(): Db {
   if (globalDb.financesDb) return globalDb.financesDb;
   const path = resolve(process.env.FINANCES_DB_PATH || "data/finances.db");
@@ -299,14 +326,17 @@ export function getDb(): Db {
   chmodSync(path, 0o600);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
+  db.pragma("secure_delete = ON");
   migrateAccountTypes(db);
-  db.transaction(() => {
+  const secretsMigrated = db.transaction(() => {
     const hasRecurring = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='recurring_schedules'").get();
     const hasStatements = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='projection_statements'").get();
     const hasHoldings = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='holdings'").get();
     const hasGoals = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='savings_goals'").get();
     const hasEvents = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get();
     db.exec(schema);
+    db.prepare("INSERT OR IGNORE INTO auth_settings (id) VALUES (1)").run();
+    const secretsMigrated = migratePlaintextSecrets(db, path);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('transactions') WHERE name='review_state'").get()) {
       db.exec(`ALTER TABLE transactions ADD COLUMN review_state TEXT NOT NULL DEFAULT 'new'
         CHECK(review_state IN ('new','historical','reviewed'));
@@ -372,7 +402,9 @@ export function getDb(): Db {
     preventTransactionIdReuse(db);
     const returnsChanged = matchReturns(db);
     if (!hasRecurring || needsReturnBackfill || returnsChanged || educationMigrated || aiMigrated) detectRecurringSchedules(db);
+    return secretsMigrated;
   }).immediate();
+  if (secretsMigrated) db.pragma("wal_checkpoint(TRUNCATE)");
   globalDb.financesDb = db;
   return db;
 }

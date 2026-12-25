@@ -12,6 +12,9 @@ export async function apiRequest<T>(path: string, method = "GET", body?: unknown
     ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   const data = await res.json();
+  if (res.status === 401 && path !== "auth" && data.error === "Authentication required.") {
+    window.location.replace("/unlock");
+  }
   if (!res.ok) throw new Error(data.error ?? "Something went wrong. Please try again.");
   return data as T;
 }

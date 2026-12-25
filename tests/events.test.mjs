@@ -11,11 +11,15 @@ let plaidPage;
 const plaid = {
   ...require("plaid"),
   PlaidApi: class {
-    async accountsGet() {
+    async accountsGet({ access_token }) {
+      assert.equal(access_token, "test-token");
       return { data: { accounts: [{ account_id: "event-account", name: "Checking", type: "depository",
         subtype: "checking", mask: null, balances: { current: 100, available: 100, limit: null } }] } };
     }
-    async transactionsSync() { return { data: plaidPage }; }
+    async transactionsSync({ access_token }) {
+      assert.equal(access_token, "test-token");
+      return { data: plaidPage };
+    }
   },
 };
 const modules = new Map();
@@ -35,6 +39,7 @@ function load(path) {
 const dir = mkdtempSync(join(tmpdir(), "personal-finances-events-"));
 process.env.FINANCES_DB_PATH = join(dir, "events.db");
 const { getDb } = load("lib/db");
+const { encryptSecret } = load("lib/crypto");
 const { eventOptionLabel } = load("lib/event-dates");
 const { syncWithPlaid } = load("lib/plaid");
 const { resetDemo } = load("lib/sync");
@@ -201,7 +206,7 @@ test("Plaid sync moves event assignments from pending to posted transactions", a
   const db = getDb();
   const itemId = "event-item";
   db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)
-    VALUES (?, 'Bank', 'test-token', 'transactions', 'sandbox')`).run(itemId);
+    VALUES (?, 'Bank', ?, 'transactions', 'sandbox')`).run(itemId, encryptSecret("test-token", db.name));
   t.after(() => {
     process.env = env;
     db.prepare("DELETE FROM transactions WHERE source='plaid'").run();
@@ -233,7 +238,7 @@ test("Plaid AI charges are available to Events and manual categories survive res
   const db = getDb();
   const itemId = "ai-event-item";
   db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)
-    VALUES (?, 'Bank', 'test-token', 'transactions', 'sandbox')`).run(itemId);
+    VALUES (?, 'Bank', ?, 'transactions', 'sandbox')`).run(itemId, encryptSecret("test-token", db.name));
   t.after(() => {
     process.env = env;
     db.prepare("DELETE FROM events WHERE source='real' AND name='AI tools'").run();
