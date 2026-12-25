@@ -11,7 +11,10 @@ let snapshot;
 const plaid = {
   ...require("plaid"),
   PlaidApi: class {
-    async investmentsHoldingsGet() { return { data: snapshot }; }
+    async investmentsHoldingsGet({ access_token }) {
+      assert.equal(access_token, "token");
+      return { data: snapshot };
+    }
   },
 };
 const modules = new Map();
@@ -29,6 +32,7 @@ function load(name) {
 }
 
 const { syncWithPlaid } = load("plaid");
+const { encryptSecret } = load("crypto");
 const { investments } = load("investments");
 
 const account = id => ({ account_id: id, name: id, type: "investment", subtype: "brokerage", mask: null,
@@ -48,7 +52,7 @@ function fixture(t) {
     rmSync(dir, { recursive: true, force: true });
   });
   db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)
-    VALUES ('item', 'Broker', 'token', 'investments', 'sandbox')`).run();
+    VALUES ('item', 'Broker', ?, 'investments', 'sandbox')`).run(encryptSecret("token", db.name));
   return db;
 }
 

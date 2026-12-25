@@ -1,5 +1,6 @@
 import { evaluateAlerts } from "./alerts";
 import { ApiError } from "./api";
+import { encryptSecret } from "./crypto";
 import { type Db, isDemo, getDb } from "./db";
 import { plaidConfig, syncWithPlaid } from "./plaid";
 import { detectRecurringSchedules } from "./recurring";
@@ -29,14 +30,15 @@ export function savePlaidConfig(db: Db, { clientId, secret, env }: Record<string
   if (env !== "sandbox" && env !== "limited_production") throw new ApiError("Choose Test Mode or Real Accounts.");
   db.transaction(() => {
     const existing = db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get() as { secret: string } | undefined;
-    const nextSecret = secret?.trim() || existing?.secret;
-    if (!nextSecret) throw new ApiError("Enter your Plaid Secret.");
+    const nextSecret = secret?.trim();
+    const storedSecret = nextSecret ? encryptSecret(nextSecret, db.name) : existing?.secret;
+    if (!storedSecret) throw new ApiError("Enter your Plaid Secret.");
     if (db.prepare("SELECT 1 FROM plaid_items WHERE mode <> ? LIMIT 1").get(env)) {
       throw new ApiError("This mode does not match your linked accounts. Choose their current mode or disconnect them before switching.", 409);
     }
     db.prepare(`INSERT INTO plaid_settings (id, client_id, secret, env) VALUES (1, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET client_id=excluded.client_id, secret=excluded.secret,
-      env=excluded.env, updated_at=CURRENT_TIMESTAMP`).run(clientId.trim(), nextSecret, env);
+      env=excluded.env, updated_at=CURRENT_TIMESTAMP`).run(clientId.trim(), storedSecret, env);
   }).immediate();
   return syncStatus(db);
 }

@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ArrowDownUp, Bell, CalendarDays, ChartNoAxesCombined, ChartPie, CreditCard, LayoutDashboard, Luggage, Menu, PiggyBank, RefreshCw, Repeat2, Target, TrendingUp, Wallet, X } from "lucide-react";
+import { ArrowDownUp, Bell, CalendarDays, ChartNoAxesCombined, ChartPie, CreditCard, LayoutDashboard, LockKeyhole, Luggage, Menu, PiggyBank, RefreshCw, Repeat2, Settings, Target, TrendingUp, Wallet, X } from "lucide-react";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { timePeriod, transactionRanges, type ExtendedPeriod, type TimePeriod } from "@/lib/transaction-ranges";
 import { apiRequest, type AlertData, type Dashboard, errorText, monthLabel, type SyncStatus, useResource } from "./data";
@@ -18,13 +18,17 @@ const links = [
   ["/investments", "Investments", ChartPie],
   ["/alerts", "Alerts", Bell],
   ["/sync", "Import & Sync", RefreshCw],
+  ["/settings", "Settings", Settings],
 ] as const;
+
+export type AuthStatus = { enabled: boolean; authenticated: boolean };
 
 type Context = {
   overviewPeriod: TimePeriod; transactionsPeriod: TimePeriod;
   setSelectedTransactionsPeriod: (value: string) => void;
   version: number; status?: SyncStatus; statusError?: string; busy: boolean;
   alertData?: AlertData; alertsError?: string; refreshAlerts: () => void;
+  auth?: AuthStatus; authError?: string; refreshAuth: () => void;
   sync: () => Promise<void>; refresh: () => void;
 };
 const Finance = createContext<Context | null>(null);
@@ -37,17 +41,25 @@ export function useFinance() {
 
 export function AppShell({ children }: { children: ReactNode }) {
   const path = usePathname();
+  if (path === "/unlock") return children;
+  return <WorkspaceShell path={path}>{children}</WorkspaceShell>;
+}
+
+function WorkspaceShell({ children, path }: { children: ReactNode; path: string }) {
   const [open, setOpen] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState("");
   const [overviewFilter, setOverviewFilter] = useState<ExtendedPeriod>();
   const [selectedTransactionsPeriod, setSelectedTransactionsPeriod] = useState("");
   const [version, setVersion] = useState(0);
   const [alertsVersion, setAlertsVersion] = useState(0);
+  const [authVersion, setAuthVersion] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [locking, setLocking] = useState(false);
   const [message, setMessage] = useState<{ error: boolean; text: string }>();
   const status = useResource<SyncStatus>("sync", version);
   const dashboard = useResource<Dashboard>("dashboard", version);
   const alerts = useResource<AlertData>("alerts", version + alertsVersion);
+  const auth = useResource<AuthStatus>("auth", authVersion);
   const unread = alerts.data?.unreadCount ?? 0;
   const month = dashboard.data?.availableMonths.includes(selectedMonth) ? selectedMonth : dashboard.data?.month ?? "";
   const transactionsValue = selectedTransactionsPeriod || month;
@@ -69,6 +81,17 @@ export function AppShell({ children }: { children: ReactNode }) {
     if ("month" in period) setSelectedMonth(value);
   };
   const refresh = () => setVersion(n => n + 1);
+  const lock = async () => {
+    setLocking(true);
+    setMessage(undefined);
+    try {
+      await apiRequest("auth", "POST", { action: "logout" });
+      window.location.replace("/unlock");
+    } catch (error) {
+      setMessage({ error: true, text: errorText(error) });
+      setLocking(false);
+    }
+  };
   const sync = async () => {
     setBusy(true); setMessage(undefined);
     try {
@@ -87,6 +110,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     : "Not yet synced";
   return <Finance.Provider value={{ overviewPeriod, transactionsPeriod, setSelectedTransactionsPeriod, version,
     status: status.data, statusError: status.error, busy, sync, refresh, alertData: alerts.data, alertsError: alerts.error,
+    auth: auth.data, authError: auth.error, refreshAuth: () => setAuthVersion(n => n + 1),
     refreshAlerts: () => setAlertsVersion(n => n + 1) }}>
     <div className="app-shell">
       <aside className={`sidebar ${open ? "open" : ""}`}>
@@ -94,7 +118,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         <p className="nav-label">WORKSPACE</p>
         <nav aria-label="Main navigation">{links.map(([href, label, Icon]) => <Link key={href} href={href} aria-current={activeLink === href ? "page" : undefined} onClick={() => setOpen(false)}><Icon size={18} />{label}
           {href === "/alerts" && unread > 0 && <span className="alert-nav-count" aria-label={`${unread} unread`}>{unread > 99 ? "99+" : unread}</span>}</Link>)}</nav>
-        <div className="sidebar-footer"><span className="dot" /> Private workspace</div>
+        <div className="sidebar-footer"><span className="dot" /> Private workspace
+          {auth.data?.enabled && <button className="button sidebar-lock" disabled={locking} onClick={() => void lock()}><LockKeyhole size={13} />Lock</button>}
+        </div>
       </aside>
       {open && <button aria-label="Close menu overlay" className="nav-backdrop" onClick={() => setOpen(false)} />}
       <div className="main-wrap">

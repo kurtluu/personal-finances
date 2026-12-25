@@ -1,6 +1,7 @@
 import { AccountType, Configuration, CountryCode, PlaidApi, PlaidEnvironments, Products,
   type AccountBase, type InvestmentsHoldingsGetResponse, type Transaction, type TransactionsSyncResponse } from "plaid";
 import { ApiError } from "./api";
+import { decryptSecret, encryptSecret } from "./crypto";
 import { catalogCardId, type Db, isDemo } from "./db";
 import { normalizeMerchantName } from "./merchants";
 import { saveRealSnapshot } from "./reporting";
@@ -22,7 +23,7 @@ export function plaidConfig(db?: Db) {
   const local = fromEnv ? undefined : db?.prepare("SELECT client_id, secret, env FROM plaid_settings WHERE id=1").get() as
     { client_id: string; secret: string; env: Mode } | undefined;
   const id = fromEnv ? envId : local?.client_id;
-  const secret = fromEnv ? envSecret : local?.secret;
+  const secret = fromEnv ? envSecret : db && local && decryptSecret(local.secret, db.name);
   if (!id || !secret) return null;
   const env = (fromEnv ? process.env.PLAID_ENV : local?.env) ?? "sandbox";
   if (!["sandbox", "limited_production", "production"].includes(env)) throw new ApiError("The Plaid account mode is invalid.", 503);
@@ -60,7 +61,7 @@ export async function createLinkToken(db: Db, product: Products, itemId?: string
     const { data } = await config.client.linkTokenCreate({
       user: { client_user_id: "personal-finances-owner" }, client_name: "Personal Finances",
       country_codes: [CountryCode.Us], language: "en",
-      ...(item ? { access_token: item.access_token } : {
+      ...(item ? { access_token: decryptSecret(item.access_token, db.name) } : {
         products: [product], ...(product === Products.Transactions ? { transactions: { days_requested: 730 } } : {}),
       }),
       ...(process.env.PLAID_REDIRECT_URI ? { redirect_uri: process.env.PLAID_REDIRECT_URI } : {}),
@@ -76,7 +77,7 @@ export async function finishReconnect(db: Db, itemId: string) {
   if (!config) return notConfigured;
   const item = linkedItem(db, itemId, config.mode);
   let data;
-  try { ({ data } = await config.client.itemGet({ access_token: item.access_token })); }
+  try { ({ data } = await config.client.itemGet({ access_token: decryptSecret(item.access_token, db.name) })); }
   catch { throw new ApiError("Plaid could not verify the connection. Try reconnecting again.", 502); }
   if (data.item.error) throw new ApiError("Plaid still reports a connection error. Try reconnecting again.", 409);
   db.prepare("UPDATE plaid_items SET status='active', last_error_code=NULL, last_error_at=NULL WHERE item_id=? AND access_token=?")
@@ -97,7 +98,7 @@ export async function exchangeToken(db: Db, token: unknown, institution: unknown
   catch { throw new ApiError("Plaid could not exchange the Link token.", 502); }
   db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT(item_id) DO UPDATE SET institution_name=excluded.institution_name, access_token=excluded.access_token,
-    product=excluded.product`).run(data.item_id, institutionName || "Linked institution", data.access_token, product, config.mode);
+    product=excluded.product`).run(data.item_id, institutionName || "Linked institution", encryptSecret(data.access_token, db.name), product, config.mode);
   return { configured: true, item_id: data.item_id, institution_name: institutionName || "Linked institution" };
 }
 
@@ -133,13 +134,12 @@ export async function disconnectPlaidItem(db: Db, value: unknown) {
 
   const config = plaidConfig(db);
   let plaidRemovalUnconfirmed = Boolean(item.access_token);
-  if (config?.mode === item.mode && item.access_token) {
-    try {
-      await config.client.itemRemove({ access_token: item.access_token });
-      plaidRemovalUnconfirmed = false;
-    } catch (error) {
-      plaidRemovalUnconfirmed = syncErrorCode(error) !== "ITEM_NOT_FOUND";
-    }
+  try {
+    const accessToken = item.access_token ? decryptSecret(item.access_token, db.name) : "";
+    if (accessToken && config?.mode === item.mode) await config.client.itemRemove({ access_token: accessToken });
+    plaidRemovalUnconfirmed = Boolean(accessToken && config?.mode !== item.mode);
+  } catch (error) {
+    plaidRemovalUnconfirmed = syncErrorCode(error) !== "ITEM_NOT_FOUND";
   }
 
   db.transaction(() => {
@@ -173,13 +173,13 @@ export async function disconnectPlaidItem(db: Db, value: unknown) {
   return { plaidRemovalUnconfirmed };
 }
 
-async function transactionPages(client: PlaidApi, item: Item) {
+async function transactionPages(client: PlaidApi, item: Item, accessToken: string) {
   for (let attempt = 0; attempt < 2; attempt++) {
     let cursor = item.cursor || undefined;
     const pages: TransactionsSyncResponse[] = [];
     try {
       do {
-        const { data } = await client.transactionsSync({ access_token: item.access_token, cursor, count: 500,
+        const { data } = await client.transactionsSync({ access_token: accessToken, cursor, count: 500,
           options: { include_original_description: true } });
         pages.push(data);
         cursor = data.next_cursor;
@@ -218,12 +218,12 @@ function replaceHoldings(db: Db, itemId: string, { holdings, securities }: Inves
 }
 
 async function syncItem(db: Db, client: PlaidApi, item: Item) {
-  const request = { access_token: item.access_token };
+  const request = { access_token: decryptSecret(item.access_token, db.name) };
   const investments = item.product === Products.Investments
     ? (await client.investmentsHoldingsGet(request)).data : undefined;
   const { accounts } = investments ?? (await client.accountsGet(request)).data;
   const { pages, cursor } = item.product === Products.Transactions
-    ? await transactionPages(client, item)
+    ? await transactionPages(client, item, request.access_token)
     : { pages: [], cursor: item.cursor };
   return db.transaction(() => {
     if (!hasCurrentItem(db, item)) return 0;
