@@ -2,6 +2,30 @@
 
 See where your money goes, set budgets, track your net worth (what you own minus what you owe), and keep track of your own credit cards and rewards. Your data is stored on your computer. You don't need to connect a bank to try it.
 
+## Screenshots
+
+These views use the sample data included with the app.
+
+### Overview
+
+![Spending overview with a safe-to-spend summary and spending charts](docs/screenshots/overview.png)
+
+### Transactions
+
+![Transactions list with search and filters](docs/screenshots/transactions.png)
+
+### Cards & Rewards
+
+![Credit card rewards balances and recommendations on which card to use](docs/screenshots/cards.png)
+
+### Budgets
+
+![Monthly budget plan with flex spending targets and progress](docs/screenshots/budgets.png)
+
+### Events
+
+![Trips and events with budgets, spending, and reimbursements](docs/screenshots/events.png)
+
 ## Quick Start (Your Computer / Localhost)
 
 1. Open [GitHub Releases](https://github.com/kurtluu/personal-finances/releases/latest) and download the ZIP for the latest release. Unzip it and open the extracted folder. If you already use Git, you can run `git clone https://github.com/kurtluu/personal-finances.git` instead.
