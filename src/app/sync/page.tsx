@@ -2,22 +2,27 @@
 
 import { ChevronDown, Download, Link2, RefreshCw, UploadCloud } from "lucide-react";
 import Script from "next/script";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useMemo, useRef, useState } from "react";
 import { apiRequest, errorText } from "@/components/data";
 import { useFinance } from "@/components/shell";
 import { Empty, Feedback, Loading, PageHeading, Panel } from "@/components/ui";
+import { accountTypes, detectCsvMapping, maxCsvSize, parseCsv, previewCsv, readCsvMapping, skipLabels,
+  type CsvMapping, type MappingColumn, type SkippedRows } from "@/lib/csv-parse";
 
 const samples = {
   apple_card: { name: "Apple Card", text: "Transaction Date,Description,Merchant,Category,Type,Amount (USD)\n12/06/2026,Apple Store purchase,Apple Store,Shopping,Purchase,36.25\n12/08/2026,Payment received,Apple,Payment,Payment,-50.00\n" },
   venmo: { name: "Venmo", text: "ID,Datetime,Type,Status,Note,From,To,Amount (total)\nexample-01,2026-12-06T13:00:00,Payment,Complete,Pizza,Account Holder,Friend,-$18.50\nexample-02,2026-12-08T09:00:00,Standard Transfer,Complete,Bank transfer,Account Holder,Bank,-$20.00\n" },
   apple_cash: { name: "Apple Cash", text: "Date,Description,Type,Amount\n2026-12-06,Coffee,Payment,-6.75\n2026-12-08,Add Cash,Transfer,25.00\n" },
+  custom: { name: "Any Bank / Card (Custom CSV)", text: "Date,Description,Debit,Credit,Category\n2026-12-06,Coffee shop,6.75,,Dining\n2026-12-08,Payroll,,1250.00,Income\n2026-12-09,Monthly fee,0.00,,Fees\n" },
 };
 
 type Source = keyof typeof samples;
 type Product = "transactions" | "investments";
 type LinkSession = { token: string; product: Product; itemId?: string };
 const linkSessionKey = "finances.plaidLinkSession";
-type Result = { imported: number; skipped: number; hidden: number };
+type Result = { imported: number; skipped: number; hidden: number; skippedReasons: SkippedRows[] };
+const currency = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const accountTypeLabels = { credit: "Credit", checking: "Checking", savings: "Savings", cash: "Cash" };
 type PlaidWindow = Window & { Plaid?: { create: (config: {
   token: string;
   receivedRedirectUri?: string;
@@ -30,6 +35,10 @@ export default function SyncPage() {
   const [source, setSource] = useState<Source>("apple_card");
   const [csv, setCsv] = useState("");
   const [fileName, setFileName] = useState("");
+  const [accountName, setAccountName] = useState("");
+  const [accountType, setAccountType] = useState<(typeof accountTypes)[number]>("credit");
+  const [mappingOverride, setMappingOverride] = useState<CsvMapping>();
+  const fileRead = useRef(0);
   const [result, setResult] = useState<Result>();
   const [importError, setImportError] = useState<string>();
   const [importing, setImporting] = useState(false);
@@ -42,6 +51,25 @@ export default function SyncPage() {
   const [editing, setEditing] = useState(false);
   const resumed = useRef(false);
   const plaidOpen = expanded ?? Boolean(status?.configured || status?.items.length);
+  const custom = source === "custom";
+  const csvData = useMemo(() => {
+    if (!custom || !csv.trim()) return {};
+    try {
+      if (csv.length > maxCsvSize) throw new Error("CSV exceeds the 5 MB limit.");
+      const rows = parseCsv(csv);
+      if (!rows.length) throw new Error("Select a CSV with a header row.");
+      return { rows, headers: rows[0].values, detected: detectCsvMapping(rows[0].values) };
+    } catch (error) { return { error: errorText(error) }; }
+  }, [csv, custom]);
+  const mapping = mappingOverride ?? csvData.detected;
+  const preview = useMemo(() => {
+    if (!csvData.rows || !mapping) return {};
+    try {
+      const validMapping = readCsvMapping(mapping, csvData.headers);
+      return { rows: previewCsv(csvData.rows, validMapping) };
+    } catch (error) { return { error: errorText(error) }; }
+  }, [csvData, mapping]);
+  const defaultAccountName = fileName.replace(/\.csv$/i, "").trim() || "Custom CSV";
 
   async function changeSync(body: Record<string, unknown>, success: string, onSuccess?: () => void) {
     setWorking(true); setError(undefined); setMessage("");
@@ -138,13 +166,30 @@ export default function SyncPage() {
     } catch (e) { setWorking(false); setError(errorText(e)); }
   }
   async function loadFile(file?: File) {
-    if (!file) return;
-    setImportError(undefined); setResult(undefined);
+    if (!file || importing) return;
+    const read = ++fileRead.current;
+    changeCsv("");
     try {
-      if (file.size > 5_000_000) throw new Error("Choose a CSV file under 5 MB.");
-      setCsv(await file.text());
-      setFileName(file.name);
-    } catch (e) { setCsv(""); setFileName(""); setImportError(errorText(e)); }
+      if (file.size > maxCsvSize) throw new Error("Choose a CSV file under 5 MB.");
+      const text = await file.text();
+      if (read === fileRead.current) changeCsv(text, file.name);
+    } catch (e) { if (read === fileRead.current) setImportError(errorText(e)); }
+  }
+  function changeCsv(text: string, name = "") {
+    setCsv(text); setFileName(name); setMappingOverride(undefined);
+    setImportError(undefined); setResult(undefined);
+  }
+  function updateMapping(next: CsvMapping) {
+    setMappingOverride(next); setResult(undefined); setImportError(undefined);
+  }
+  function columnSelect(key: MappingColumn, label: string, optional = false) {
+    if (!mapping || !csvData.headers) return null;
+    return <label><span>{label}</span>
+      <select value={mapping[key] ?? ""} onChange={event => updateMapping({ ...mapping, [key]: event.target.value === "" ? undefined : Number(event.target.value) })}>
+        <option value="">{optional ? "None" : "Choose a column"}</option>
+        {csvData.headers.map((header, index) => <option value={index} key={index}>{header || `Column ${index + 1}`}</option>)}
+      </select>
+    </label>;
   }
   function download() {
     const href = URL.createObjectURL(new Blob([samples[source].text], { type: "text/csv" }));
@@ -155,7 +200,11 @@ export default function SyncPage() {
   async function upload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setImporting(true); setResult(undefined); setImportError(undefined);
-    try { setResult(await apiRequest<Result>("import/csv", "POST", { source, csvText: csv })); refresh(); }
+    try {
+      const options = custom ? { mapping, accountName: accountName.trim() || defaultAccountName, accountType } : {};
+      setResult(await apiRequest<Result>("import/csv", "POST", { source, csvText: csv, ...options }));
+      refresh();
+    }
     catch (e) { setImportError(errorText(e)); }
     finally { setImporting(false); }
   }
@@ -166,23 +215,68 @@ export default function SyncPage() {
     <div className="sync-page">
       <Panel title="CSV Upload" subtitle="The quickest way to import transactions. No setup required.">
         <ol className="sync-steps">
-          <li>Download a statement as a CSV file from Apple Card, Venmo, or Apple Cash.</li>
+          <li>Download a statement as a CSV file from your bank, card, or payment app.</li>
           <li>Choose where the statement came from, then select or drop in the file.</li>
-          <li>Choose <strong>Import CSV</strong> to add the transactions.</li>
+          <li>For a custom CSV, check the column mapping and preview, then choose <strong>Import CSV</strong>.</li>
         </ol>
         <form className="stack" onSubmit={upload}>
-          <div className="filters compact"><label><span>Statement from</span><select value={source} onChange={event => { setSource(event.target.value as Source); setResult(undefined); }} disabled={importing}>{Object.entries(samples).map(([value, sample]) => <option value={value} key={value}>{sample.name}</option>)}</select></label><button type="button" className="button" onClick={download}><Download size={15} />Download Sample CSV</button></div>
+          <div className="filters compact"><label><span>Statement from</span><select value={source} onChange={event => { setSource(event.target.value as Source); setResult(undefined); setImportError(undefined); }} disabled={importing}>{Object.entries(samples).map(([value, sample]) => <option value={value} key={value}>{sample.name}</option>)}</select></label><button type="button" className="button" onClick={download}><Download size={15} />Download Sample CSV</button></div>
           <label className="drop-zone" onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); void loadFile(event.dataTransfer.files[0]); }}>
-            <UploadCloud size={25} /><strong>Drop a CSV here or choose a file</strong><input type="file" accept=".csv,text/csv" onChange={event => { void loadFile(event.target.files?.[0]); event.target.value = ""; }} />
+            <UploadCloud size={25} /><strong>Drop a CSV here or choose a file</strong><input type="file" accept=".csv,text/csv" disabled={importing} onChange={event => { void loadFile(event.target.files?.[0]); event.target.value = ""; }} />
             {fileName && <span className="sync-file-name">{fileName}</span>}
           </label>
           <details className="csv-paste">
             <summary>Paste CSV text instead</summary>
-            <textarea aria-label="CSV text" rows={6} value={csv} spellCheck={false} placeholder="Date,Description,Type,Amount…" onChange={event => { setCsv(event.target.value); setFileName(""); }} />
+            <textarea aria-label="CSV text" rows={6} value={csv} spellCheck={false} disabled={importing} placeholder="Date,Description,Type,Amount…" onChange={event => { fileRead.current++; changeCsv(event.target.value); }} />
           </details>
-          <Feedback error={importError} />
-          {result && <p className="notice success" role="status">{result.imported} imported · {result.skipped} skipped · {result.hidden} hidden from spending</p>}
-          <button className="button primary" disabled={importing || !csv.trim()}>{importing ? "Importing…" : "Import CSV"}</button>
+          {custom && mapping && <>
+            <fieldset className="csv-fields" disabled={importing}>
+              <legend>Account and column mapping</legend>
+              <div className="csv-grid">
+                <label><span>Account name</span><input value={accountName} placeholder={defaultAccountName} onChange={event => { setAccountName(event.target.value); setResult(undefined); }} /></label>
+                <label><span>Account type</span><select value={accountType} onChange={event => { setAccountType(event.target.value as typeof accountType); setResult(undefined); }}>
+                  {accountTypes.map(type => <option value={type} key={type}>{accountTypeLabels[type]}</option>)}
+                </select></label>
+                {columnSelect("date", "Date")}
+                {columnSelect("merchant", "Merchant / Description")}
+                <label><span>Amount mode</span><select value={mapping.amountMode} onChange={event => updateMapping({ ...mapping, amountMode: event.target.value as CsvMapping["amountMode"] })}>
+                  <option value="single">Single Amount</option><option value="split">Debit / Credit</option>
+                </select></label>
+                {mapping.amountMode === "single" ? columnSelect("amount", "Amount") : <>{columnSelect("debit", "Debit")}{columnSelect("credit", "Credit")}</>}
+                {columnSelect("category", "Category (optional)", true)}
+                {columnSelect("status", "Status (optional)", true)}
+                {columnSelect("id", "Transaction ID (optional)", true)}
+              </div>
+              <label className="checkbox"><input type="checkbox" checked={mapping.flipSign} onChange={event => updateMapping({ ...mapping, flipSign: event.target.checked })} />Flip signs (use if expenses are negative)</label>
+            </fieldset>
+            {preview.rows && <div className="csv-preview">
+              <h3>Preview (first 5 rows)</h3>
+              {preview.rows.length ? <div className="table-wrap" tabIndex={0} role="region" aria-label="CSV import preview">
+                <table><thead><tr><th scope="col">Date</th><th scope="col">Merchant</th><th scope="col">Amount</th><th scope="col">Category</th><th scope="col">Status</th></tr></thead>
+                  <tbody>{preview.rows.map(row => <tr key={row.row}>
+                    <td>{row.date ?? "—"}</td><td>{row.merchant || accountName.trim() || defaultAccountName}</td>
+                    <td>{Number.isFinite(row.amount) ? <>{currency.format(Math.abs(row.amount))}{row.amount !== 0 && <small>{row.amount > 0 ? "Expense" : "Income / refund"}</small>}</> : "—"}</td>
+                    <td>{row.category || "Auto"}</td>
+                    <td>{row.issue ? <>{skipLabels[row.issue.reason]}<small>{row.issue.detail}</small></> : row.status || "Ready"}</td>
+                  </tr>)}</tbody>
+                </table>
+              </div> : <p className="sync-help">No transaction rows found below the header.</p>}
+            </div>}
+          </>}
+          <Feedback error={importError ?? csvData.error ?? preview.error} />
+          {result && <>
+            <p className="notice success" role="status">{result.imported} imported · {result.skipped} skipped{result.hidden > 0 && <> · {result.hidden} hidden from spending</>}</p>
+            {result.hidden > 0 && <p className="sync-help">Transfers, card payments, matched returns, and transactions hidden by rules don’t count toward spending.</p>}
+            {result.skipped > 0 && <div className="csv-skipped">
+              <h3>Why rows were skipped</h3>
+              <ul>{result.skippedReasons.map(group => <li key={group.reason}>
+                <strong>{group.label} ({group.count})</strong>
+                <ul>{group.samples.map(sample => <li key={sample.row}>Row {sample.row}: {sample.detail}</li>)}</ul>
+                {group.count > group.samples.length && <small>Showing {group.samples.length} of {group.count} rows.</small>}
+              </li>)}</ul>
+            </div>}
+          </>}
+          <button className="button primary" disabled={importing || !csv.trim() || (custom && (!preview.rows || !preview.rows.length))}>{importing ? "Importing…" : "Import CSV"}</button>
         </form>
       </Panel>
       <details className="panel plaid-panel" open={plaidOpen}>
