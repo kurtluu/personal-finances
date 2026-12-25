@@ -81,6 +81,7 @@ export type BudgetData = Budget & {
 
 export type SyncStatus = {
   last_synced_at: string | null; auto_sync_enabled: number; sync_mode: string; configured: boolean; demo: boolean;
+  config_source: "env" | "local" | null; plaid_env: "sandbox" | "limited_production"; plaid_client_id: string | null;
   items: { item_id: string; institution_name: string; last_synced_at: string | null; status: string; product: string }[];
   failed?: number;
 };

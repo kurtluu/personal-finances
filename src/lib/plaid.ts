@@ -12,21 +12,26 @@ type Item = { item_id: string; institution_name: string; access_token: string; c
 
 export const notConfigured = {
   configured: false,
-  message: "Set PLAID_CLIENT_ID and PLAID_SECRET to connect accounts. Demo data and CSV import work without Plaid.",
+  message: "Set up Plaid under Automatic Bank Sync before connecting an account.",
 };
 
-export function plaidConfig() {
-  const id = process.env.PLAID_CLIENT_ID;
-  const secret = process.env.PLAID_SECRET;
+export function plaidConfig(db?: Db) {
+  const envId = process.env.PLAID_CLIENT_ID;
+  const envSecret = process.env.PLAID_SECRET;
+  const fromEnv = Boolean(envId && envSecret);
+  const local = fromEnv ? undefined : db?.prepare("SELECT client_id, secret, env FROM plaid_settings WHERE id=1").get() as
+    { client_id: string; secret: string; env: Mode } | undefined;
+  const id = fromEnv ? envId : local?.client_id;
+  const secret = fromEnv ? envSecret : local?.secret;
   if (!id || !secret) return null;
-  const env = process.env.PLAID_ENV ?? "sandbox";
-  if (!["sandbox", "limited_production", "production"].includes(env)) throw new ApiError("Invalid PLAID_ENV.", 503);
+  const env = (fromEnv ? process.env.PLAID_ENV : local?.env) ?? "sandbox";
+  if (!["sandbox", "limited_production", "production"].includes(env)) throw new ApiError("The Plaid account mode is invalid.", 503);
   const mode: Mode = env === "sandbox" ? "sandbox" : "limited_production";
   const client = new PlaidApi(new Configuration({
     basePath: env === "sandbox" ? PlaidEnvironments.sandbox : PlaidEnvironments.production,
     baseOptions: { headers: { "PLAID-CLIENT-ID": id, "PLAID-SECRET": secret }, timeout: 15000 },
   }));
-  return { client, mode };
+  return { client, mode, clientId: id, source: fromEnv ? "env" as const : "local" as const };
 }
 
 export function plaidProduct(value: unknown) {
@@ -48,7 +53,7 @@ function linkedItem(db: Db, itemId: string, mode: Mode) {
 }
 
 export async function createLinkToken(db: Db, product: Products, itemId?: string) {
-  const config = plaidConfig();
+  const config = plaidConfig(db);
   if (!config) return notConfigured;
   const item = itemId === undefined ? undefined : linkedItem(db, itemId, config.mode);
   try {
@@ -67,7 +72,7 @@ export async function createLinkToken(db: Db, product: Products, itemId?: string
 }
 
 export async function finishReconnect(db: Db, itemId: string) {
-  const config = plaidConfig();
+  const config = plaidConfig(db);
   if (!config) return notConfigured;
   const item = linkedItem(db, itemId, config.mode);
   let data;
@@ -80,7 +85,7 @@ export async function finishReconnect(db: Db, itemId: string) {
 }
 
 export async function exchangeToken(db: Db, token: unknown, institution: unknown, product: Products) {
-  const config = plaidConfig();
+  const config = plaidConfig(db);
   if (!config) return notConfigured;
   if (typeof token !== "string" || !token.trim() || token.length > 2048) throw new ApiError("A Plaid public token is required.");
   if (db.prepare("SELECT 1 FROM plaid_items WHERE mode <> ? LIMIT 1").get(config.mode)) {
@@ -126,7 +131,7 @@ export async function disconnectPlaidItem(db: Db, value: unknown) {
   const item = db.prepare("SELECT * FROM plaid_items WHERE item_id=?").get(itemId) as (Item & { mode: Mode }) | undefined;
   if (!item) throw new ApiError("Plaid connection not found.", 404);
 
-  const config = plaidConfig();
+  const config = plaidConfig(db);
   let plaidRemovalUnconfirmed = Boolean(item.access_token);
   if (config?.mode === item.mode && item.access_token) {
     try {
@@ -305,7 +310,7 @@ async function syncItem(db: Db, client: PlaidApi, item: Item) {
 }
 
 export async function syncWithPlaid(db: Db) {
-  const config = plaidConfig();
+  const config = plaidConfig(db);
   const itemCount = (db.prepare("SELECT COUNT(*) AS count FROM plaid_items").get() as { count: number }).count;
   if (!itemCount) return { mode: config?.mode ?? "demo", synced: 0, items: 0, failed: 0 };
   if (!config) throw new ApiError("Plaid is not configured. Restore the credentials to sync linked accounts.", 503);

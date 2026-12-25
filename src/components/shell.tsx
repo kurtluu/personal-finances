@@ -79,9 +79,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     } catch (error) { setMessage({ error: true, text: errorText(error) }); }
     finally { setBusy(false); refresh(); }
   };
-  const mode = !status.data ? "Connecting" : status.data.demo ? "Demo" :
-    status.data.sync_mode === "sandbox" ? "Plaid Sandbox" : status.data.sync_mode === "limited_production" ? "Plaid" : "CSV / Local";
-  const synced = status.data?.last_synced_at
+  const connected = Boolean(status.data?.configured && status.data.items.length);
+  const mode = !status.data ? "Loading" : status.data.demo ? "Demo" :
+    connected ? (status.data.plaid_env === "sandbox" ? "Plaid Test Mode" : "Plaid") : "CSV / Local";
+  const synced = connected && status.data?.last_synced_at
     ? new Date(status.data.last_synced_at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
     : "Not yet synced";
   return <Finance.Provider value={{ overviewPeriod, transactionsPeriod, setSelectedTransactionsPeriod, version,
@@ -107,8 +108,8 @@ export function AppShell({ children }: { children: ReactNode }) {
               {years.length > 0 && <optgroup label="Calendar Year">{years.map(year => <option key={year} value={year}>{year}</option>)}</optgroup>}
               <optgroup label="Month">{monthOptions}</optgroup>
             </select></label>}
-            <span className="status-pill" title={synced}><span className="dot" />{mode}<span className="sync-time"> · {synced}</span></span>
-            <button className="button primary" disabled={busy} onClick={() => void sync()}><RefreshCw size={15} className={busy ? "spin" : ""} /><span>{busy ? "Syncing…" : "Sync Now"}</span></button>
+            <span className="status-pill" title={connected ? synced : undefined}><span className="dot" />{mode}{connected && <span className="sync-time"> · {synced}</span>}</span>
+            {activeLink !== "/sync" && connected && <button className="button primary" disabled={busy} onClick={() => void sync()}><RefreshCw size={15} className={busy ? "spin" : ""} /><span>{busy ? "Syncing…" : "Sync Now"}</span></button>}
           </div>
         </header>
         <main className="content">

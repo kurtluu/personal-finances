@@ -1140,6 +1140,52 @@ test("sync can toggle, run without credentials, and reset demo", async () => {
   await request("plaid/exchange", "POST", { itemId: "" }, 400);
 });
 
+test("Plaid configuration can be saved, edited, and removed without exposing its secret", async () => {
+  const fixtureSecret = "test-only-plaid-secret";
+  const save = (body, expected) => request("sync", "POST", { action: "save_plaid_config", ...body }, expected);
+  const clear = () => request("sync", "POST", { action: "clear_plaid_config" });
+  const assertStatus = (status, source, env, clientId) => {
+    assert.equal(status.configured, source !== null);
+    assert.equal(status.config_source, source);
+    assert.equal(status.plaid_env, env);
+    assert.equal(status.plaid_client_id, clientId);
+    assert.doesNotMatch(JSON.stringify(status), /secret/i);
+  };
+  assertStatus(await request("sync"), null, "sandbox", null);
+  const db = new Database(join(dir, "test.db"));
+  try {
+    assertStatus(await save({ clientId: " test-client ", secret: fixtureSecret, env: "sandbox" }), "local", "sandbox", "test-client");
+    assertStatus(await request("sync"), "local", "sandbox", "test-client");
+    assert.equal(db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get().secret, fixtureSecret);
+    assertStatus(await save({ clientId: "updated-client", secret: " ", env: "limited_production" }), "local", "limited_production", "updated-client");
+    assert.equal(db.prepare("SELECT secret FROM plaid_settings WHERE id=1").get().secret, fixtureSecret);
+    assertStatus(await clear(), null, "sandbox", null);
+    assertStatus(await clear(), null, "sandbox", null);
+    assert.equal(db.prepare("SELECT id FROM plaid_settings").get(), undefined);
+  } finally {
+    db.close();
+    await clear();
+  }
+});
+
+test("Plaid configuration rejects missing credentials, invalid modes, and modes that conflict with linked accounts", async () => {
+  const valid = { action: "save_plaid_config", clientId: "test-client", secret: "test-only-plaid-secret", env: "sandbox" };
+  for (const invalid of [{ clientId: " " }, { clientId: 1 }, { secret: "" }, { secret: undefined },
+    { secret: null }, { env: "production" }, { env: undefined }]) {
+    await request("sync", "POST", { ...valid, ...invalid }, 400);
+  }
+  const db = new Database(join(dir, "test.db"));
+  try {
+    db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)
+      VALUES ('mode-test', 'Test Bank', 'test-token', 'transactions', 'limited_production')`).run();
+    assert.match((await request("sync", "POST", valid, 409)).error, /does not match your linked accounts/);
+    assert.equal((await request("sync")).configured, false);
+  } finally {
+    db.prepare("DELETE FROM plaid_items WHERE item_id='mode-test'").run();
+    db.close();
+  }
+});
+
 test("disconnect removes only the selected Plaid item and its data, even without credentials", async () => {
   const db = new Database(join(dir, "test.db"));
   const insertItem = db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)

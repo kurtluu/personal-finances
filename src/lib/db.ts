@@ -93,6 +93,11 @@ CREATE TABLE IF NOT EXISTS sync_state (
   auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
   sync_mode TEXT NOT NULL DEFAULT 'demo' CHECK(sync_mode IN ('demo','sandbox','limited_production'))
 );
+CREATE TABLE IF NOT EXISTS plaid_settings (
+  id INTEGER PRIMARY KEY CHECK(id=1), client_id TEXT NOT NULL, secret TEXT NOT NULL,
+  env TEXT NOT NULL DEFAULT 'sandbox' CHECK(env IN ('sandbox','limited_production')),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 CREATE TABLE IF NOT EXISTS plaid_items (
   id INTEGER PRIMARY KEY, item_id TEXT NOT NULL UNIQUE, institution_name TEXT NOT NULL,
   access_token TEXT NOT NULL, cursor TEXT, last_synced_at TEXT, status TEXT NOT NULL DEFAULT 'linked',

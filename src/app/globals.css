@@ -320,13 +320,38 @@ input::placeholder, textarea::placeholder { color: #94949f; }
   .safe-details { display: grid; }
 }
 .chart-medium { height: 280px; min-width: 0; }
-.setup { color: #d4d4d8; font-size: 13px; line-height: 1.65; }
-.setup ol { margin: 9px 0 14px 20px; list-style: decimal; }
-.setup li { padding-left: 3px; margin-bottom: 6px; }
-.setup code { font-size: 11px; color: #c4b5fd; overflow-wrap: anywhere; }
+.sync-page { display: grid; gap: 14px; max-width: 840px; }
+.sync-steps { margin: 0 0 14px 20px; list-style: decimal; color: #d4d4d8; font-size: 13px; line-height: 1.6; }
+.sync-steps li { padding-left: 3px; }
+.sync-steps li + li { margin-top: 4px; }
+.sync-steps a { color: var(--emerald); text-decoration: underline; }
+.sync-file-name { max-width: 100%; overflow-wrap: anywhere; }
+.csv-paste summary { width: fit-content; color: var(--muted); font-size: 13px; cursor: pointer; }
+.csv-paste textarea { display: block; margin-top: 8px; }
+.plaid-panel { padding: 0; }
+.plaid-panel > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 15px 17px; cursor: pointer; border-radius: 12px; }
+.plaid-panel > summary::-webkit-details-marker { display: none; }
+.plaid-panel > summary:focus-visible, .csv-paste summary:focus-visible { outline: 2px solid var(--emerald); outline-offset: -2px; }
+.plaid-panel > summary strong { font-size: 16px; line-height: 1.35; }
+.plaid-panel > summary small { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.plaid-panel > summary svg { flex: none; color: var(--muted); }
+.plaid-panel[open] > summary svg { transform: rotate(180deg); }
+.plaid-content { display: grid; gap: 12px; border-top: 1px solid var(--line); padding: 16px 17px; }
+.plaid-form { max-width: 480px; }
+.plaid-form .sync-steps { margin-bottom: 0; }
+.plaid-form :is(input:not([type=radio])) { width: 100%; min-height: 36px; border: 1px solid #35353b; background: #17171c; border-radius: 7px; padding: 6px 9px; font-size: 16px; }
+.plaid-form :is(legend, small), .sync-help { color: var(--muted); font-size: 13px; }
+.plaid-form fieldset { display: flex; flex-wrap: wrap; column-gap: 14px; }
 .plaid-items li { flex-wrap: wrap; padding-block: 6px; }
 .plaid-items li > div { min-width: min(100px, 100%); overflow-wrap: anywhere; }
-.sync-settings { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; display: grid; gap: 8px; }
+.sync-settings { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 8px; }
+.sync-samples { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; }
+.sync-samples .panel-heading, .sync-samples .notice { margin: 0; }
+.sync-samples .notice { flex-basis: 100%; }
+@media (max-width: 390px) {
+  .plaid-panel { padding: 0; }
+  .plaid-panel > summary, .plaid-content { padding-inline: 12px; }
+}
 .stack { display: grid; gap: 12px; }
 .stack > button { justify-self: start; }
 .stack textarea { width: 100%; resize: vertical; }
