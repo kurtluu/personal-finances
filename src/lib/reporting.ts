@@ -36,9 +36,9 @@ export function latestTransactionMonth(db: Db, scope: string) {
 const money = (value: number) => Math.round(value * 100) / 100;
 const incomeCondition = "is_transfer = 0 AND is_cc_payment = 0 AND hidden_by_rule = 0 AND is_returned = 0 AND category = 'Income' AND amount < 0";
 
-function queryTotals(db: Db, scope: string, from: string, until: string) {
+function queryTotals(db: Db, scope: string, from: string, until: string, spendingWhere = visibleSpending) {
   return db.prepare(`SELECT substr(date,1,7) AS month,
-    ROUND(SUM(CASE WHEN ${visibleSpending} THEN amount ELSE 0 END),2) AS spending,
+    ROUND(SUM(CASE WHEN ${spendingWhere} THEN amount ELSE 0 END),2) AS spending,
     ROUND(SUM(CASE WHEN ${incomeCondition} THEN -amount ELSE 0 END),2) AS income
     FROM transactions WHERE ${scope} AND date BETWEEN ? AND ? GROUP BY month`)
     .all(from, until) as Totals[];
@@ -48,7 +48,7 @@ function sumMonths<T extends { month: string }>(rows: T[], from: string, until: 
   return rows.reduce((sum, row) => row.month >= from && row.month < until ? sum + amount(row) : sum, 0);
 }
 
-export function dashboard(db: Db, requestedMonth: string | null, requestedRange: string | null, year: string | null) {
+export function dashboard(db: Db, requestedMonth: string | null, requestedRange: string | null, year: string | null, includeHidden = false) {
   const range = requestedRange === null ? undefined : transactionRange(requestedRange);
   if (requestedRange !== null) {
     if (requestedMonth !== null) throw new ApiError("Use either month or range, not both.");
@@ -56,6 +56,7 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
   }
   const demo = isDemo(db);
   const scope = dataScope(demo);
+  const spendingWhere = includeHidden ? "is_returned = 0 AND category <> 'Income'" : visibleSpending;
   const availableMonths = (db.prepare(`SELECT DISTINCT substr(date,1,7) AS month
     FROM transactions WHERE ${scope} ORDER BY month DESC`).all() as { month: string }[]).map(row => row.month);
   const month = year ? `${year}-12` : requestedMonth === null ? availableMonths[0] ?? currentMonth() : monthOf(requestedMonth);
@@ -65,7 +66,7 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
   const comparisonStart = monthShift(start, -3 * periodMonths);
   const previousStart = monthShift(start, -periodMonths);
   const trendStart = range || year ? start : monthShift(month, -5);
-  const totals = queryTotals(db, scope, trendStart < comparisonStart ? trendStart : comparisonStart, endDate);
+  const totals = queryTotals(db, scope, trendStart < comparisonStart ? trendStart : comparisonStart, endDate, spendingWhere);
   const totalsByMonth = new Map(totals.map(row => [row.month, row]));
   const monthly: Totals[] = [];
   for (let period = trendStart; ; period = monthShift(period, 1)) {
@@ -77,9 +78,9 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
   const previousPeriodSpending = money(sumMonths(totals, previousStart, start, row => row.spending));
   const priorPeriodsAverage = money(sumMonths(totals, comparisonStart, start, row => row.spending) / 3);
   const categoryRows = db.prepare(`SELECT category, substr(date,1,7) AS month, SUM(amount) AS amount
-    FROM transactions WHERE ${scope} AND ${visibleSpending} AND date BETWEEN ? AND ?
+    FROM transactions WHERE ${scope} AND ${spendingWhere} AND date BETWEEN ? AND ?
     GROUP BY category, month`).all(comparisonStart, endDate) as { category: string; month: string; amount: number }[];
-  const spendByCategory = categories.filter(category => category !== "Income" && category !== "Transfer").map(category => {
+  const spendByCategory = categories.filter(category => category !== "Income" && (includeHidden || category !== "Transfer")).map(category => {
     const rows = categoryRows.filter(row => row.category === category);
     const previousPeriod = money(sumMonths(rows, previousStart, start, row => row.amount));
     const average = money(sumMonths(rows, comparisonStart, start, row => row.amount) / 3);
@@ -93,7 +94,7 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
   const period = `date BETWEEN ? AND ? AND ${scope}`;
   const args = [`${start}-01`, endDate];
   const dailyAmounts = db.prepare(`SELECT date, ROUND(SUM(amount),2) AS spending FROM transactions
-    WHERE ${period} AND ${visibleSpending} GROUP BY date`).all(...args) as { date: string; spending: number }[];
+    WHERE ${period} AND ${spendingWhere} GROUP BY date`).all(...args) as { date: string; spending: number }[];
   const dailyByDate = new Map(dailyAmounts.map(row => [row.date, row]));
   const daily: typeof dailyAmounts = [];
   const end = Date.parse(`${endDate}T00:00:00Z`);
@@ -102,10 +103,10 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
     daily.push(dailyByDate.get(date) ?? { date, spending: 0 });
   }
   const topMerchants = db.prepare(`SELECT merchant_name AS merchant, ROUND(SUM(amount),2) AS amount, COUNT(*) AS count
-    FROM transactions WHERE ${period} AND ${visibleSpending} GROUP BY merchant_name COLLATE NOCASE
+    FROM transactions WHERE ${period} AND ${spendingWhere} GROUP BY merchant_name COLLATE NOCASE
     HAVING SUM(amount) > 0 ORDER BY amount DESC LIMIT 10`).all(...args);
   const recurringSubscriptions = db.prepare(`SELECT merchant_name AS merchant, category, ROUND(SUM(amount),2) AS amount,
-    MAX(date) AS date FROM transactions WHERE ${period} AND ${visibleSpending}
+    MAX(date) AS date FROM transactions WHERE ${period} AND ${spendingWhere}
     AND (is_recurring = 1 OR category = 'Subscriptions') AND amount > 0
     GROUP BY merchant_name COLLATE NOCASE, category ORDER BY amount DESC`).all(...args);
   const hidden = db.prepare(`SELECT
@@ -114,7 +115,7 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
     ROUND(COALESCE(SUM(CASE WHEN amount > 0 AND is_cc_payment=1 AND is_returned=0 THEN amount END),0),2) AS creditCardPayments
     FROM transactions WHERE ${period}`).get(...args);
   return {
-    demo, month, availableMonths, range: range?.value ?? null, year,
+    demo, month, availableMonths, range: range?.value ?? null, year, includeHidden,
     kpis: { spending, previousPeriodSpending, priorPeriodsAverage, income, cashFlow: money(income - spending),
       ...(!range && !year && { lastMonthSpending: previousPeriodSpending, threeMonthAverage: priorPeriodsAverage }) },
     spendByCategory, spendOverTime: { monthly, daily }, topMerchants, recurringSubscriptions, hidden,

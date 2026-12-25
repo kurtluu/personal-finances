@@ -236,6 +236,59 @@ test("demo dashboard, transaction filters, and balances reconcile; empty months 
   assert.equal(net.cashFlow.at(-1).net, dashboard.kpis.cashFlow);
 });
 
+test("dashboard includeHidden includes transfers, CC payments, and hidden-by-rule rows while excluding returned rows", async () => {
+  const base = await request("dashboard?month=2026-12");
+  assert.equal(base.includeHidden, false);
+  assert.equal(base.spendByCategory.some(row => row.category === "Transfer"), false);
+
+  const withHidden = await request("dashboard?month=2026-12&includeHidden=true");
+  assert.equal(withHidden.includeHidden, true);
+  assert.equal(withHidden.kpis.spending, Number((base.kpis.spending + 800).toFixed(2)));
+  assert.equal(withHidden.spendByCategory.find(row => row.category === "Transfer")?.current, 800);
+  assert.equal(withHidden.topMerchants.some(row => row.merchant === "Chase Credit Card Payment" && row.amount === 1250), true);
+  assert.equal(withHidden.topMerchants.some(row => row.merchant === "Internal transfer to Ally" && row.amount === 800), true);
+  const decMonthly = withHidden.spendOverTime.monthly.find(row => row.month === "2026-12");
+  assert.equal(decMonthly?.spending, withHidden.kpis.spending);
+  const day15Base = base.spendOverTime.daily.find(row => row.date === "2026-12-15").spending;
+  const day15Hidden = withHidden.spendOverTime.daily.find(row => row.date === "2026-12-15").spending;
+  assert.equal(day15Hidden, Number((day15Base + 800).toFixed(2)));
+  assert.deepEqual(await request("dashboard?month=2026-12&includeHidden=1"), withHidden);
+
+  const exportRes = await fetch(`${address}/api/export?type=dashboard&format=json&month=2026-12&includeHidden=true`);
+  assert.equal(exportRes.status, 200);
+  assert.deepEqual(await exportRes.json(), withHidden);
+
+  const db = new Database(join(dir, "test.db"));
+  const account = db.prepare("SELECT id FROM accounts WHERE source='demo' LIMIT 1").get().id;
+  const insert = db.prepare(`INSERT INTO transactions (account_id, date, merchant_name, description, amount,
+    category, original_category, is_cc_payment, hidden_by_rule, is_returned, source) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, 'demo')`);
+  let hiddenRuleId, returnedId, ccIncomeId;
+  try {
+    hiddenRuleId = insert.run(account, "2026-12-16", "Hidden Rule Cafe", 42.5, "Dining", "Dining", 0, 1, 0).lastInsertRowid;
+    returnedId = insert.run(account, "2026-12-16", "Returned Jacket", 99, "Shopping", "Shopping", 0, 0, 1).lastInsertRowid;
+    ccIncomeId = insert.run(account, "2026-12-16", "Payment Thank You", -1250, "Income", "Income", 1, 0, 0).lastInsertRowid;
+    const withoutHidden = await request("dashboard?month=2026-12");
+    assert.equal(withoutHidden.kpis.spending, base.kpis.spending);
+    assert.equal(withoutHidden.kpis.income, base.kpis.income);
+    const included = await request("dashboard?month=2026-12&includeHidden=true");
+    assert.equal(included.kpis.spending, Number((withHidden.kpis.spending + 42.5).toFixed(2)));
+    assert.equal(included.kpis.income, base.kpis.income);
+    assert.equal(
+      included.spendByCategory.find(row => row.category === "Dining").current,
+      Number((base.spendByCategory.find(row => row.category === "Dining").current + 42.5).toFixed(2)),
+    );
+    assert.equal(
+      included.spendByCategory.find(row => row.category === "Shopping").current,
+      base.spendByCategory.find(row => row.category === "Shopping").current,
+    );
+  } finally {
+    if (hiddenRuleId) db.prepare("DELETE FROM transactions WHERE id=?").run(hiddenRuleId);
+    if (returnedId) db.prepare("DELETE FROM transactions WHERE id=?").run(returnedId);
+    if (ccIncomeId) db.prepare("DELETE FROM transactions WHERE id=?").run(ccIncomeId);
+    db.close();
+  }
+});
+
 test("transaction totals aggregate all matching credits and debits, including hidden rows when requested", async () => {
   const db = new Database(join(dir, "test.db"));
   const insertAccount = db.prepare("INSERT INTO accounts (name, institution, type, source) VALUES (?, 'Test', 'checking', 'test')");
