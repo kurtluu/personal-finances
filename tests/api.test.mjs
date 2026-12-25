@@ -52,6 +52,14 @@ async function request(path, method = "GET", body, expected = 200) {
   return json;
 }
 
+function csvSkip(reason, rows) {
+  const [label, detail] = {
+    duplicate: ["Duplicate transaction", "This transaction was already imported."],
+    invalid_date: ["Invalid date", "Unrecognized date: 2/31/2027"],
+  }[reason];
+  return { reason, label, count: rows.length, samples: rows.map(row => ({ row, detail })) };
+}
+
 test("alerts API validates settings and actions and scopes the inbox, status changes, and demo reset", async () => {
   const initial = await request("alerts");
   assert.equal(initial.demo, true);
@@ -226,7 +234,7 @@ test("Fitness works in transaction filters, edits, merchant rules and Overview",
       "12/12/2026,Transfer,Community Gym, transfer ,Purchase,20",
       "12/11/2026,Reimbursement,Community Gym, iNcome ,Refund,30",
     ].join("\n");
-    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 5, skipped: 0, hidden: 1 });
+    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 5, skipped: 0, hidden: 1, skippedReasons: [] });
     const query = "transactions?month=2026-12";
     const gym = await request(`${query}&search=Community%20Gym&includeHidden=true`);
     assert.deepEqual(gym.transactions.map(row => [row.category, row.original_category, row.is_transfer]), [
@@ -269,7 +277,7 @@ test("festival CSV charges flow through transaction filters, Overview, Budgets, 
       "12/13/2026,Food,Local Supermarket,Groceries,Purchase,30",
       "12/12/2026,Wallet,Ticket Vendor,Transfer,Purchase,20",
     ].join("\n");
-    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 4, skipped: 0, hidden: 1 });
+    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 4, skipped: 0, hidden: 1, skippedReasons: [] });
     const query = `transactions?month=2026-12&accountId=${account}&includeHidden=true`;
     const { transactions } = await request(`${query}&category=festivals%2Fshows`);
     assert.equal(transactions.length, 2);
@@ -315,7 +323,7 @@ test("incoming Venmo reimbursements credit spending categories before falling ba
       "reimbursement-venmo-unclassified,2026-12-14T10:00:00,Payment,Complete,,Friend,Account Holder,+$15.00,",
       "reimbursement-venmo-explicit-income,2026-12-13T10:00:00,Payment,Complete,Show tickets,Friend,Account Holder,+$45.00,Income",
     ].join("\n");
-    assert.deepEqual(await request("import/csv", "POST", { source: "venmo", csvText }), { imported: 5, skipped: 0, hidden: 0 });
+    assert.deepEqual(await request("import/csv", "POST", { source: "venmo", csvText }), { imported: 5, skipped: 0, hidden: 0, skippedReasons: [] });
     const { transactions } = await request(`transactions?accountId=${account}`);
     assert.deepEqual(transactions.map(row => [row.amount, row.category, row.original_category]), [
       [-80, "Festivals/Shows", "Festivals/Shows"], [120, "Festivals/Shows", "Festivals/Shows"],
@@ -340,7 +348,7 @@ test("Education CSV charges flow through transaction filters, Overview, Budgets,
       "12/14/2026,Mastering Behavorial Interviews,Card Purchase,Subscriptions,Purchase,75",
       "12/13/2026,Offer,LinkedIn Ads,Shopping,Purchase,20",
     ].join("\n");
-    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 3, skipped: 0, hidden: 0 });
+    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 3, skipped: 0, hidden: 0, skippedReasons: [] });
     const query = `transactions?month=2026-12&accountId=${account}`;
     const { transactions } = await request(`${query}&category=education`);
     assert.deepEqual(transactions.map(row => [row.category, row.original_category, row.uncategorized, row.is_recurring]), [
@@ -432,7 +440,7 @@ test("CSV import detects monthly Education subscriptions but not one-off courses
       "12/15/2026,Membership,LinkedIn Premium,Subscriptions,Purchase,40",
       "12/15/2026,React course,Udemy React,Shopping,Purchase,20",
     ].join("\n");
-    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 4, skipped: 0, hidden: 0 });
+    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 4, skipped: 0, hidden: 0, skippedReasons: [] });
     const { schedules, calendar } = await request("recurring?month=2027-01");
     const detected = schedules.filter(row => row.accountId === account);
     assert.deepEqual(detected.map(({ merchantName, category, kind, cadence }) => [merchantName, category, kind, cadence]), [
@@ -560,7 +568,7 @@ test("CSV AI imports appear in transaction filters, Overview, and Budgets", asyn
   ].join("\n");
   try {
     assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }),
-      { imported: 6, skipped: 0, hidden: 1 });
+      { imported: 6, skipped: 0, hidden: 1, skippedReasons: [] });
     const { transactions } = await request("transactions?category=AI&month=2026-12");
     assert.deepEqual(transactions.map(row => [row.merchant_name, row.original_category]),
       [["ChatGPT Plus", "AI"], ["Replicate Credit", "AI"], ["Card purchase", "AI"], ["OpenAI", "AI"]]);
@@ -1482,26 +1490,26 @@ test("imports all three CSV formats, skips duplicates and invalid rows, and pres
   const apple = 'Transaction Date,Description,Merchant,Category,Type,Amount (USD)\n1/5/2027,"Apple Store, online",Apple Store,Shopping,Purchase,34.99\n1/9/2027,Payment received,Apple,Payment,Payment,-50\n2/31/2027,Invalid,Store,Shopping,Purchase,7';
   await upload("apple_card", "", 400);
   await upload("apple_card", 'Date,Amount\n"unclosed', 400);
-  assert.deepEqual(await upload("apple_card", apple.split("\n")[0]), { imported: 0, skipped: 0, hidden: 0 });
+  assert.deepEqual(await upload("apple_card", apple.split("\n")[0]), { imported: 0, skipped: 0, hidden: 0, skippedReasons: [] });
   assert.equal((await request("dashboard")).demo, true);
   const { cards } = await request("cards");
   const amex = cards.find(card => card.slug === "amex-gold");
   const appleCard = cards.find(card => card.slug === "apple-card");
   assert.ok(appleCard.manual_points_balance > 0);
   await request(`cards/${amex.id}`, "PATCH", { manual_points_balance: amex.manual_points_balance });
-  assert.deepEqual(await upload("apple_card", apple), { imported: 2, skipped: 1, hidden: 1 });
+  assert.deepEqual(await upload("apple_card", apple), { imported: 2, skipped: 1, hidden: 1, skippedReasons: [csvSkip('invalid_date', [4])] });
   const afterImport = (await request("cards")).cards;
   assert.equal(afterImport.find(card => card.id === amex.id).manual_points_balance, amex.manual_points_balance);
   assert.equal(afterImport.find(card => card.id === appleCard.id).manual_points_balance, 0);
-  assert.deepEqual(await upload("apple_card", apple), { imported: 0, skipped: 3, hidden: 0 });
+  assert.deepEqual(await upload("apple_card", apple), { imported: 0, skipped: 3, hidden: 0, skippedReasons: [csvSkip('duplicate', [2, 3]), csvSkip('invalid_date', [4])] });
   const venmo = "Account Statement - Venmo\nID,Datetime,Type,Status,Note,From,To,Amount (total)\n123,2027-01-20T10:00:00,Payment,Complete,Pizza,Me,Alex,-$15.00\n124,2027-01-22T10:00:00,Standard Transfer,Complete,Bank,Me,Bank,-$35.00";
   assert.match((await upload("apple_card", venmo, 400)).error, /do not match Apple Card/);
   assert.match((await upload("venmo", apple, 400)).error, /do not match Venmo/);
-  assert.deepEqual(await upload("venmo", venmo), { imported: 2, skipped: 0, hidden: 1 });
+  assert.deepEqual(await upload("venmo", venmo), { imported: 2, skipped: 0, hidden: 1, skippedReasons: [] });
   const cash = "Date,Description,Type,Amount\n2027-01-21,Sent to Jamie,Payment,-$20.00";
   assert.match((await upload("apple_card", cash, 400)).error, /do not match Apple Card/);
   assert.match((await upload("apple_cash", apple, 400)).error, /do not match Apple Cash/);
-  assert.deepEqual(await upload("apple_cash", cash), { imported: 1, skipped: 0, hidden: 0 });
+  assert.deepEqual(await upload("apple_cash", cash), { imported: 1, skipped: 0, hidden: 0, skippedReasons: [] });
   const dashboard = await request("dashboard");
   assert.equal(dashboard.demo, false);
   assert.deepEqual(dashboard.availableMonths, ["2027-01"]);
@@ -1533,8 +1541,8 @@ test("Apple Card import normalizes purchases and returns without changing import
       .run(legacyKey, account, date, purchase);
     await stopServer();
     await startServer();
-    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 1, skipped: 1, hidden: 0 });
-    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 0, skipped: 2, hidden: 0 });
+    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 1, skipped: 1, hidden: 0, skippedReasons: [csvSkip('duplicate', [2])] });
+    assert.deepEqual(await request("import/csv", "POST", { source: "apple_card", csvText }), { imported: 0, skipped: 2, hidden: 0, skippedReasons: [csvSkip('duplicate', [2, 3])] });
     assert.deepEqual((await request("dashboard?month=2024-12")).topMerchants, [
       { merchant: "Apple Store", amount: 400, count: 2 },
     ]);
@@ -1548,7 +1556,7 @@ test("Apple Cash accepts both USD amount headers without accepting Apple Card ex
   for (const [index, header] of ["Amount USD", "Amount (USD)"].entries()) {
     const cash = `Date,Description,Type,${header}\n2027-01-22,Coffee ${index},Payment,-5`;
     const upload = csvText => request("import/csv", "POST", { source: "apple_cash", csvText });
-    assert.deepEqual(await upload(cash), { imported: 1, skipped: 0, hidden: 0 });
+    assert.deepEqual(await upload(cash), { imported: 1, skipped: 0, hidden: 0, skippedReasons: [] });
     for (const dates of ["Transaction Date", "Transaction Date,Clearing Date", "Date,Clearing Date"]) {
       const result = await request("import/csv", "POST", { source: "apple_cash", csvText: `${dates},Description,Type,${header}` }, 400);
       assert.match(result.error, /do not match Apple Cash/);
@@ -2053,7 +2061,7 @@ test("a CSV refund hides both sides from activity, review, spending, exports, an
   const { settings } = await request("alerts");
   try {
     await request("alerts", "PATCH", { spending_spike_enabled: true, large_charge_dollars: 2500 });
-    assert.deepEqual(await upload("Purchase"), { imported: 1, skipped: 0, hidden: 0 });
+    assert.deepEqual(await upload("Purchase"), { imported: 1, skipped: 0, hidden: 0, skippedReasons: [] });
     const [purchase] = await find();
     assert.equal(purchase.amount, 2524);
     assert.ok(purchase.estimated_points > 0);
@@ -2062,7 +2070,7 @@ test("a CSV refund hides both sides from activity, review, spending, exports, an
     assert.equal((await request(`dashboard?month=${month}`)).kpis.spending, base.kpis.spending + 2524);
     assert.equal(await hasAlert(), true);
 
-    assert.deepEqual(await upload("Refund"), { imported: 1, skipped: 0, hidden: 1 });
+    assert.deepEqual(await upload("Refund"), { imported: 1, skipped: 0, hidden: 1, skippedReasons: [] });
     assert.deepEqual(await find(), []);
     assert.deepEqual(await find("&includeHidden=true"), []);
     assert.deepEqual(await find("&review=true&includeReturned=true"), []);
@@ -2282,4 +2290,72 @@ test("deleting all starter cards leaves an empty wallet after restart and demo r
   assert.equal(catalog.length, 16);
   assert.ok(recommendations.every(row => row.cards.length === 0));
   assert.deepEqual(ruleOverrides, []);
+});
+
+test("custom CSV uses automatic and explicit mappings, flips signs, and scopes duplicates by account", async () => {
+  const upload = (csvText, options = {}, status = 200) => request("import/csv", "POST", { source: "custom", csvText, ...options }, status);
+  const header = "Post Date,Payee,Amount (USD),Category,Reference";
+  const automatic = `${header}\n2027/05/01,Coffee,12.50,Dining,ref-1\n05/02/27,Payroll,-100,Income,ref-2`;
+  const success = imported => ({ imported, skipped: 0, hidden: 0, skippedReasons: [] });
+  assert.deepEqual(await upload(header), success(0));
+  const db = new Database(join(dir, "test.db"));
+  try {
+    assert.equal(db.prepare("SELECT COUNT(*) FROM accounts WHERE source='custom'").pluck().get(), 0);
+    assert.deepEqual(await upload(automatic), success(2));
+    assert.deepEqual(await upload(automatic), { imported: 0, skipped: 2, hidden: 0, skippedReasons: [csvSkip("duplicate", [2, 3])] });
+    assert.deepEqual(await upload(automatic, { accountName: " Travel ", accountType: "savings" }), success(2));
+    const csvText = 'Vendor,Net,When,Bucket\nLunch,-8.90,03-May-2027,Dining\nPayroll,450,"May 4, 2027",Income';
+    const options = { accountName: "Personal checking", accountType: "checking", mapping: {
+      amountMode: "single", flipSign: true, merchant: 0, amount: 1, date: 2, category: 3,
+    } };
+    assert.deepEqual(await upload(csvText, options), success(2));
+    assert.deepEqual(await upload(csvText, options), { imported: 0, skipped: 2, hidden: 0, skippedReasons: [csvSkip("duplicate", [2, 3])] });
+    const split = [
+      "Transaction Date,Details,Withdrawal,Deposit,Group",
+      "2027-05-05,Train,-2.50,,Travel",
+      "2027-05-06,Payroll,,75,Income",
+    ].join("\n");
+    assert.deepEqual(await upload(split, { accountName: "Cash", accountType: "cash" }), success(2));
+    assert.deepEqual(db.prepare("SELECT name, type FROM accounts WHERE source='custom' ORDER BY id").all(), [
+      { name: "Custom CSV", type: "credit" }, { name: "Travel", type: "savings" },
+      { name: "Personal checking", type: "checking" }, { name: "Cash", type: "cash" },
+    ]);
+    assert.deepEqual(db.prepare(`SELECT date, merchant_name, amount, category FROM transactions
+      WHERE source='custom' ORDER BY id`).all().map(Object.values), [
+      ["2027-05-01", "Coffee", 12.5, "Dining"], ["2027-05-02", "Payroll", -100, "Income"],
+      ["2027-05-01", "Coffee", 12.5, "Dining"], ["2027-05-02", "Payroll", -100, "Income"],
+      ["2027-05-03", "Lunch", 8.9, "Dining"], ["2027-05-04", "Payroll", -450, "Income"],
+      ["2027-05-05", "Train", 2.5, "Travel"], ["2027-05-06", "Payroll", -75, "Income"],
+    ]);
+    assert.match((await upload(csvText, {}, 400)).error, /Choose columns/);
+    assert.match((await upload(csvText, { mapping: { ...options.mapping, date: 0 } }, 400)).error, /different column/);
+    assert.match((await upload(automatic, { accountType: "loan" }, 400)).error, /account type/);
+    assert.match((await upload("Date,Merchant,Amount\n\"unclosed", {}, 400)).error, /Unclosed quote/);
+  } finally {
+    db.close();
+  }
+});
+
+test("custom CSV returns detailed skip reasons, original line numbers, and capped samples", async () => {
+  const csvText = [
+    "Transaction Date,Description,Amount,Status,ID",
+    "2027-06-01,Purchase,12,Posted,one",
+    "",
+    "2027-02-30,Bad date,5,Posted,two",
+    "2027-06-03,Blank,,Posted,three",
+    "2027-06-04,Invalid,abc,Posted,four",
+    "2027-06-05,Zero,0,Posted,five",
+    '2027-06-06,"Pending\r\npayment",8,Pending,six',
+    ...Array(7).fill("2027-06-01,Purchase,12,Posted,one"),
+  ].join("\r\n");
+  const result = await request("import/csv", "POST", { source: "custom", accountName: "Skip samples", csvText });
+  assert.deepEqual(result, { imported: 1, skipped: 12, hidden: 0, skippedReasons: [
+    { reason: "invalid_date", label: "Invalid date", count: 1, samples: [{ row: 4, detail: "Unrecognized date: 2027-02-30" }] },
+    { reason: "invalid_amount", label: "Invalid or blank amount", count: 2, samples: [
+      { row: 5, detail: "Amount is blank." }, { row: 6, detail: "Could not read amount: abc" },
+    ] },
+    { reason: "zero_amount", label: "Zero amount", count: 1, samples: [{ row: 7, detail: "Amount is zero." }] },
+    { reason: "pending_status", label: "Pending or incomplete status", count: 1, samples: [{ row: 8, detail: "Status: Pending" }] },
+    { ...csvSkip("duplicate", [10, 11, 12, 13, 14]), count: 7 },
+  ] });
 });
