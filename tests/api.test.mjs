@@ -261,15 +261,18 @@ test("dashboard includeHidden includes transfers, CC payments, and hidden-by-rul
   const db = new Database(join(dir, "test.db"));
   const account = db.prepare("SELECT id FROM accounts WHERE source='demo' LIMIT 1").get().id;
   const insert = db.prepare(`INSERT INTO transactions (account_id, date, merchant_name, description, amount,
-    category, original_category, hidden_by_rule, is_returned, source) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, 'demo')`);
-  let hiddenRuleId, returnedId;
+    category, original_category, is_cc_payment, hidden_by_rule, is_returned, source) VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, 'demo')`);
+  let hiddenRuleId, returnedId, ccIncomeId;
   try {
-    hiddenRuleId = insert.run(account, "2026-12-16", "Hidden Rule Cafe", 42.5, "Dining", "Dining", 1, 0).lastInsertRowid;
-    returnedId = insert.run(account, "2026-12-16", "Returned Jacket", 99, "Shopping", "Shopping", 0, 1).lastInsertRowid;
+    hiddenRuleId = insert.run(account, "2026-12-16", "Hidden Rule Cafe", 42.5, "Dining", "Dining", 0, 1, 0).lastInsertRowid;
+    returnedId = insert.run(account, "2026-12-16", "Returned Jacket", 99, "Shopping", "Shopping", 0, 0, 1).lastInsertRowid;
+    ccIncomeId = insert.run(account, "2026-12-16", "Payment Thank You", -1250, "Income", "Income", 1, 0, 0).lastInsertRowid;
     const withoutHidden = await request("dashboard?month=2026-12");
     assert.equal(withoutHidden.kpis.spending, base.kpis.spending);
+    assert.equal(withoutHidden.kpis.income, base.kpis.income);
     const included = await request("dashboard?month=2026-12&includeHidden=true");
     assert.equal(included.kpis.spending, Number((withHidden.kpis.spending + 42.5).toFixed(2)));
+    assert.equal(included.kpis.income, base.kpis.income);
     assert.equal(
       included.spendByCategory.find(row => row.category === "Dining").current,
       Number((base.spendByCategory.find(row => row.category === "Dining").current + 42.5).toFixed(2)),
@@ -281,6 +284,7 @@ test("dashboard includeHidden includes transfers, CC payments, and hidden-by-rul
   } finally {
     if (hiddenRuleId) db.prepare("DELETE FROM transactions WHERE id=?").run(hiddenRuleId);
     if (returnedId) db.prepare("DELETE FROM transactions WHERE id=?").run(returnedId);
+    if (ccIncomeId) db.prepare("DELETE FROM transactions WHERE id=?").run(ccIncomeId);
     db.close();
   }
 });

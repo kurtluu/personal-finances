@@ -36,10 +36,10 @@ export function latestTransactionMonth(db: Db, scope: string) {
 const money = (value: number) => Math.round(value * 100) / 100;
 const incomeCondition = "is_transfer = 0 AND is_cc_payment = 0 AND hidden_by_rule = 0 AND is_returned = 0 AND category = 'Income' AND amount < 0";
 
-function queryTotals(db: Db, scope: string, from: string, until: string, spendingWhere = visibleSpending, incomeWhere = incomeCondition) {
+function queryTotals(db: Db, scope: string, from: string, until: string, spendingWhere = visibleSpending) {
   return db.prepare(`SELECT substr(date,1,7) AS month,
     ROUND(SUM(CASE WHEN ${spendingWhere} THEN amount ELSE 0 END),2) AS spending,
-    ROUND(SUM(CASE WHEN ${incomeWhere} THEN -amount ELSE 0 END),2) AS income
+    ROUND(SUM(CASE WHEN ${incomeCondition} THEN -amount ELSE 0 END),2) AS income
     FROM transactions WHERE ${scope} AND date BETWEEN ? AND ? GROUP BY month`)
     .all(from, until) as Totals[];
 }
@@ -57,7 +57,6 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
   const demo = isDemo(db);
   const scope = dataScope(demo);
   const spendingWhere = includeHidden ? "is_returned = 0 AND category <> 'Income'" : visibleSpending;
-  const incomeWhere = includeHidden ? "is_returned = 0 AND category = 'Income' AND amount < 0" : incomeCondition;
   const availableMonths = (db.prepare(`SELECT DISTINCT substr(date,1,7) AS month
     FROM transactions WHERE ${scope} ORDER BY month DESC`).all() as { month: string }[]).map(row => row.month);
   const month = year ? `${year}-12` : requestedMonth === null ? availableMonths[0] ?? currentMonth() : monthOf(requestedMonth);
@@ -67,7 +66,7 @@ export function dashboard(db: Db, requestedMonth: string | null, requestedRange:
   const comparisonStart = monthShift(start, -3 * periodMonths);
   const previousStart = monthShift(start, -periodMonths);
   const trendStart = range || year ? start : monthShift(month, -5);
-  const totals = queryTotals(db, scope, trendStart < comparisonStart ? trendStart : comparisonStart, endDate, spendingWhere, incomeWhere);
+  const totals = queryTotals(db, scope, trendStart < comparisonStart ? trendStart : comparisonStart, endDate, spendingWhere);
   const totalsByMonth = new Map(totals.map(row => [row.month, row]));
   const monthly: Totals[] = [];
   for (let period = trendStart; ; period = monthShift(period, 1)) {
