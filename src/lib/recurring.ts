@@ -52,22 +52,28 @@ export function advanceRenewal(anchor: string, cadence: Cadence, count = 1, anch
   return dateString(date);
 }
 
-function matchesWeekendShiftedMonthly(dates: string[]) {
+function matchMonthlyBillingDate(dates: string[]) {
+  let best: { date: string; anchorDay: number; shifts: number } | null = null;
   for (const firstMonth of [-1, 0, 1]) {
     for (let anchorDay = 1; anchorDay <= 31; anchorDay++) {
+      let shifts = 0;
       if (dates.every((date, index) => {
         const expected = advanceRenewal(dates[0], "monthly", firstMonth + index, anchorDay);
         if (date === expected) return true;
+        shifts++;
         const weekday = toDate(expected).getUTCDay();
         return (weekday === 6 && (date === addDays(expected, -1) || date === addDays(expected, 2))) ||
           (weekday === 0 && (date === addDays(expected, -2) || date === addDays(expected, 1)));
-      })) return true;
+      }) && (!best || shifts < best.shifts)) {
+        const date = advanceRenewal(dates[0], "monthly", firstMonth + dates.length - 1, anchorDay);
+        best = { date, anchorDay, shifts };
+      }
     }
   }
-  return false;
+  return best?.shifts ? best : null;
 }
 
-export function inferCadence(dates: string[], { allowWeekendShifts = false } = {}): Cadence | null {
+function inferSchedule(dates: string[], allowWeekendShifts: boolean) {
   const ordered: string[] = [];
   const shortestCadence = cadences.weekly.days - cadences.weekly.tolerance;
   for (const date of [...new Set(dates.filter(validDate))].sort()) {
@@ -83,12 +89,19 @@ export function inferCadence(dates: string[], { allowWeekendShifts = false } = {
   const sorted = [...intervals].sort((a, b) => a - b);
   const middle = Math.floor(sorted.length / 2);
   const median = (sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2;
-  return cadenceNames.find(cadence => {
+  const cadence = cadenceNames.find(cadence => {
     const { days, tolerance } = cadences[cadence];
     const matches = (gap: number) => Math.abs(gap - days) <= tolerance;
     return matches(median) && matches(intervals[intervals.length - 1]) &&
       intervals.filter(matches).length > intervals.length / 2;
-  }) ?? (allowWeekendShifts && matchesWeekendShiftedMonthly(ordered) ? "monthly" : null);
+  });
+  const billingDate = allowWeekendShifts && (!cadence || cadence === "monthly") ? matchMonthlyBillingDate(ordered) : null;
+  if (billingDate) return { cadence: "monthly" as const, billingDate };
+  return cadence ? { cadence, billingDate: null } : null;
+}
+
+export function inferCadence(dates: string[], { allowWeekendShifts = false } = {}): Cadence | null {
+  return inferSchedule(dates, allowWeekendShifts)?.cadence ?? null;
 }
 
 export function priceHike(amount: number, previousAmount: number | null, isVariable: boolean) {
@@ -143,25 +156,25 @@ export function detectRecurringSchedules(db: Db, sourceOverride?: Source) {
     WHERE id=@id AND user_edited=0 AND is_manual=0 AND status='active'`);
     const detected: string[] = [];
     for (const byCategory of groups.values()) {
-      let candidate: { eligible: Charge[]; latest: Charge; cadence: Cadence } | undefined;
+      let candidate: { eligible: Charge[]; latest: Charge; schedule: NonNullable<ReturnType<typeof inferSchedule>> } | undefined;
       for (const byDate of byCategory.values()) {
         const eligible = [...byDate.values()];
         const latest = eligible[eligible.length - 1];
         if (candidate && latest.date <= candidate.latest.date) continue;
-        const cadence = inferCadence([...byDate.keys()], { allowWeekendShifts: true });
-        if (cadence) candidate = { eligible, latest, cadence };
+        const schedule = inferSchedule([...byDate.keys()], true);
+        if (schedule) candidate = { eligible, latest, schedule };
       }
       if (!candidate) continue;
-      const { eligible, latest, cadence } = candidate;
+      const { eligible, latest, schedule: { cadence, billingDate } } = candidate;
       const kind = subscriptionCategories.has(latest.category) ? "subscription" : "bill";
       const previousAmount = eligible[eligible.length - 2].amount;
       const isVariable = Number(kind === "bill" && eligible.some(charge => money(charge.amount) !== money(latest.amount)));
       const latestDate = toDate(latest.date);
       const latestDay = latestDate.getUTCDate();
-      const renewalAnchorDay = !cadences[cadence].months ? null : latestDay === daysInMonth(latestDate)
+      const renewalAnchorDay = billingDate?.anchorDay ?? (!cadences[cadence].months ? null : latestDay === daysInMonth(latestDate)
         ? eligible.reduce((max, charge) => Math.max(max, toDate(charge.date).getUTCDate()), latestDay)
-        : latestDay;
-      const nextRenewalDate = advanceRenewal(latest.date, cadence, 1, renewalAnchorDay);
+        : latestDay);
+      const nextRenewalDate = advanceRenewal(billingDate?.date ?? latest.date, cadence, 1, renewalAnchorDay);
       if (!validDate(nextRenewalDate)) continue;
       const values = { ...latest, source, kind, cadence, previousAmount, isVariable, nextRenewalDate, renewalAnchorDay };
       const existing = find.get(source, latest.merchantName) as { id: number } | undefined;
@@ -193,15 +206,10 @@ function present(row: Schedule, today?: string) {
     userEdited: Boolean(userEdited), ...priceHike(row.amount, row.previousAmount, Boolean(isVariable)) };
 }
 
-function firstOccurrence(row: Pick<Schedule, "lastChargedDate" | "nextRenewalDate" | "cadence">, start: string,
-  renewalAnchorDay: number | null, includeLastCharge = false) {
-  const lastCharge = row.lastChargedDate;
-  const fromLastCharge = lastCharge && advanceRenewal(lastCharge, row.cadence, 1, renewalAnchorDay) === row.nextRenewalDate;
-  const anchor = fromLastCharge ? lastCharge : row.nextRenewalDate;
-  const minCount = fromLastCharge && !includeLastCharge ? 1 : 0;
-  const anchorDay = fromLastCharge ? renewalAnchorDay : null;
+function firstOccurrence(row: Pick<Schedule, "nextRenewalDate" | "cadence">, start: string, anchorDay: number | null) {
+  const anchor = row.nextRenewalDate;
   const { days, months } = cadences[row.cadence];
-  let count = Math.max(minCount, months ? Math.floor((monthIndex(start) - monthIndex(anchor)) / months)
+  let count = Math.max(0, months ? Math.floor((monthIndex(start) - monthIndex(anchor)) / months)
     : Math.floor((toDate(start).getTime() - toDate(anchor).getTime()) / day / days));
   let date = count === 0 ? anchor : advanceRenewal(anchor, row.cadence, count, anchorDay);
   if (date < start) date = advanceRenewal(anchor, row.cadence, ++count, anchorDay);
@@ -211,12 +219,16 @@ function firstOccurrence(row: Pick<Schedule, "lastChargedDate" | "nextRenewalDat
 function project(schedules: Schedule[], start: string, end: string, includeLastCharge = false) {
   return schedules.flatMap(row => {
     if (row.status !== "active") return [];
-    const occurrence = firstOccurrence(row, start, row.renewalAnchorDay, includeLastCharge);
+    const occurrence = firstOccurrence(row, start, row.renewalAnchorDay);
     const { anchor, anchorDay } = occurrence;
     let { date, count } = occurrence;
     const events = [];
-    const { id, merchantName, category, kind, cadence, amount, accountId } = row;
+    const { id, merchantName, category, kind, cadence, amount, accountId, lastChargedDate, nextRenewalDate } = row;
     const { hasPriceHike } = priceHike(amount, row.previousAmount, Boolean(row.isVariable));
+    if (includeLastCharge && lastChargedDate && lastChargedDate >= start && lastChargedDate < end &&
+      (anchorDay !== null || advanceRenewal(lastChargedDate, cadence) === nextRenewalDate)) {
+      events.push({ id, date: lastChargedDate, merchantName, category, kind, cadence, amount, hasPriceHike, accountId });
+    }
     while (!date.startsWith("+") && (end.startsWith("+") || date < end)) {
       events.push({ id, date, merchantName, category, kind, cadence, amount, hasPriceHike, accountId });
       date = advanceRenewal(anchor, cadence, ++count, anchorDay);

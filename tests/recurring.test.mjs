@@ -104,6 +104,39 @@ test("weekend-shifted membership charges create a monthly bill but irregular cha
   [["Gym Membership", "bill", "monthly", "2026-02-27"]]);
 });
 
+test("a first-of-month charge posted in February does not create a phantom March renewal", t => {
+  const db = recurringDb(t);
+  db.prepare("DELETE FROM transactions WHERE source='demo'").run();
+  const account = db.prepare("SELECT id FROM accounts WHERE source='demo' LIMIT 1").get().id;
+  const insert = db.prepare(`INSERT INTO transactions
+    (account_id, date, merchant_name, description, amount, category, original_category, source)
+    VALUES (?, ?, ?, '', 45, 'Memberships', 'Memberships', 'demo')`);
+  for (const [merchant, dates] of [
+    ["Friday the 28th", ["2024-11-29", "2025-01-01", "2025-01-31", "2025-02-28"]],
+    ["Friday the 27th", ["2025-12-01", "2026-01-01", "2026-02-02", "2026-02-27"]],
+  ]) {
+    for (const date of dates) insert.run(account, date, merchant);
+  }
+  for (const date of ["2025-08-29", "2025-09-30", "2025-10-30", "2025-11-28", "2025-12-30", "2026-01-30"]) {
+    insert.run(account, date, "Thirtieth of the Month");
+  }
+  detectRecurringSchedules(db);
+
+  const billed = getRecurringData(db, "2026-03").schedules.find(row => row.merchantName === "Friday the 27th");
+  assert.equal(billed.lastChargedDate, "2026-02-27");
+  assert.equal(billed.nextRenewalDate, "2026-04-01");
+  const events = (month, merchant) => getRecurringData(db, month).calendar.events
+    .filter(event => event.merchantName === merchant).map(event => event.date);
+  for (const [year, day] of [[2025, 28], [2026, 27]]) {
+    const merchant = `Friday the ${day}th`;
+    assert.deepEqual(events(`${year}-02`, merchant), [`${year}-02-${day}`]);
+    assert.deepEqual(events(`${year}-03`, merchant), []);
+    assert.deepEqual(events(`${year}-04`, merchant), [`${year}-04-01`]);
+  }
+  assert.deepEqual(events("2026-02", "Thirtieth of the Month"), ["2026-02-28"]);
+  assert.deepEqual(events("2026-03", "Thirtieth of the Month"), ["2026-03-30"]);
+});
+
 test("calendar projects clamped renewals and detection preserves edited or paused schedules", t => {
   const db = recurringDb(t);
   const account = db.prepare("SELECT id FROM accounts WHERE source='demo' LIMIT 1").get().id;
