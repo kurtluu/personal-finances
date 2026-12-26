@@ -149,7 +149,7 @@ export function saveRule(db: Db, patternValue: unknown, categoryValue: unknown, 
 
 type TransactionRow = {
   id: number; account_id: number; date: string; merchant_name: string; description: string; amount: number;
-  category: string; original_category: string; is_transfer: number; is_cc_payment: number; is_recurring: number;
+  category: string; original_category: string; is_transfer: number; is_cc_payment: number; is_recurring: number; is_pending: number;
   card_id: number | null; estimated_points: number; source: string; notes: string | null; hidden_by_rule: number;
   is_returned: number; returned_override: number | null; return_pair_id: number | null;
   review_state: string; is_uncategorized: number; tags_json: string; account_name: string;
@@ -173,7 +173,9 @@ export function transactionActivity(db: Db, params: URLSearchParams) {
     values.push(idOf(tag));
   }
   const review = params.get("review") === "true";
+  const pending = params.get("pending") === "true";
   if (review) conditions.push(needsReview);
+  if (pending) conditions.push("t.is_pending = 1");
   if (year) {
     conditions.push("t.date BETWEEN ? AND ?");
     values.push(`${year}-01-01`, `${year}-12-31`);
@@ -196,14 +198,14 @@ export function transactionActivity(db: Db, params: URLSearchParams) {
       OR instr(lower(t.original_merchant_name || ' ' || t.description), lower(?)) > 0)`);
     values.push(search, search);
   }
-  if (!["true", "1"].includes(params.get("includeHidden") ?? "")) {
+  if (!pending && !["true", "1"].includes(params.get("includeHidden") ?? "")) {
     conditions.push("t.is_transfer = 0 AND t.is_cc_payment = 0 AND t.hidden_by_rule = 0");
   }
   if (review || !["true", "1"].includes(params.get("includeReturned") ?? "")) {
     conditions.push("t.is_returned = 0");
   }
   const transactions = db.prepare(`SELECT t.id, t.account_id, t.date, t.merchant_name, t.description, t.amount,
-    t.category, t.original_category, t.is_transfer, t.is_cc_payment, t.is_recurring, t.card_id,
+    t.category, t.original_category, t.is_transfer, t.is_cc_payment, t.is_recurring, t.is_pending, t.card_id,
     t.estimated_points, t.source, t.notes, t.hidden_by_rule, t.review_state, t.is_uncategorized,
     t.is_returned, t.returned_override, t.return_pair_id,
     (SELECT json_group_array(json_object('id', tags.id, 'name', tags.name) ORDER BY tags.name_key)

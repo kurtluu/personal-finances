@@ -14,7 +14,7 @@ import { periodQuery } from "@/lib/transaction-ranges";
 import type { ReviewReason, Tag } from "@/lib/transaction-review";
 import { defaultSort, nextSort, sortTransactions, type SortKey, type TransactionSort } from "@/lib/transaction-sort";
 
-type Transaction = { id: number; date: string; merchant_name: string; account_name: string; category: string; amount: number; is_transfer: number; is_cc_payment: number; hidden_by_rule: number; is_returned: number; return_pair_id: number | null; uncategorized: boolean; reviewReasons: ReviewReason[]; tags: Tag[]; event_id: number | null; event_name: string | null };
+type Transaction = { id: number; date: string; merchant_name: string; account_name: string; category: string; amount: number; is_transfer: number; is_cc_payment: number; is_pending: number; hidden_by_rule: number; is_returned: number; return_pair_id: number | null; uncategorized: boolean; reviewReasons: ReviewReason[]; tags: Tag[]; event_id: number | null; event_name: string | null };
 type Rule = { id: number; pattern: string; category: string; hide_from_spending: number };
 type TransactionsData = { demo: boolean; transactions: Transaction[]; accounts: { id: number; label: string }[]; totals: { count: number; inflows: number; outflows: number; net: number }; tags: Tag[]; events: EventOption[]; largeTransaction: number };
 type TagAction = { action: "add" | "remove"; tagId: number } | { action: "create"; name: FormDataEntryValue | null };
@@ -70,7 +70,7 @@ export default function Transactions({ initialCategory, initialPeriod }: { initi
   useEffect(() => {
     if (initialPeriod) setSelectedTransactionsPeriod(initialPeriod);
   }, [initialPeriod, setSelectedTransactionsPeriod]);
-  const [tab, setTab] = useState<"transactions" | "review" | "rules">("transactions");
+  const [tab, setTab] = useState<"transactions" | "pending" | "review" | "rules">("transactions");
   const [category, setCategory] = useState<string>(canonicalCategory(initialCategory) ?? "");
   const [account, setAccount] = useState("");
   const [search, setSearch] = useState("");
@@ -88,8 +88,10 @@ export default function Transactions({ initialCategory, initialPeriod }: { initi
   const [eventNotice, setEventNotice] = useState<{ error: boolean; text: string }>();
   const [sort, setSort] = useState<TransactionSort>(defaultSort);
   const review = tab === "review";
-  const query = new URLSearchParams({ category, accountId: account, search, includeHidden: String(hidden),
-    ...(review ? { review: "true" } : { ...periodQuery(transactionsPeriod), includeReturned: String(returned) }) });
+  const pending = tab === "pending";
+  const query = new URLSearchParams({ category, accountId: account, search,
+    ...(pending ? { pending: "true" } : { includeHidden: String(hidden),
+      ...(review ? { review: "true" } : { ...periodQuery(transactionsPeriod), includeReturned: String(returned) }) }) });
   if (tag) query.set("tag", tag);
   const activity = useResource<TransactionsData>("transactions?" + query, version);
   const loading = "loading" in activity && activity.loading;
@@ -148,14 +150,15 @@ export default function Transactions({ initialCategory, initialPeriod }: { initi
   };
   return <>
     <PageHeading eyebrow="ACTIVITY" title="Transactions & Rules" description="Review transactions, organize them with tags, and automate merchant cleanup." />
-    <div className="segments page-tabs" aria-label="Activity view"><button aria-pressed={tab === "transactions"} onClick={() => switchTab("transactions")}>Transactions</button><button aria-pressed={review} onClick={() => switchTab("review")}>Needs Review</button><button aria-pressed={tab === "rules"} onClick={() => switchTab("rules")}>Merchant Rules</button></div>
+    <div className="segments page-tabs" aria-label="Activity view"><button aria-pressed={tab === "transactions"} onClick={() => switchTab("transactions")}>Transactions</button><button aria-pressed={pending} onClick={() => switchTab("pending")}>Pending</button><button aria-pressed={review} onClick={() => switchTab("review")}>Needs Review</button><button aria-pressed={tab === "rules"} onClick={() => switchTab("rules")}>Merchant Rules</button></div>
     <Feedback error={error ?? (tab === "rules" ? rules.error : activity.error)} />
     {eventNotice && <div className={`notice transaction-event-notice ${eventNotice.error ? "error" : "success"}`} role={eventNotice.error ? "alert" : "status"}>
       {eventNotice.text}<button type="button" aria-label="Dismiss event notification" onClick={() => setEventNotice(undefined)}><X size={16} /></button>
     </div>}
     {message && <p className="notice success" role="status">{message}</p>}
     {prompt && <div className="notice success" role="status"><span>Category updated to {prompt.category}.</span><button className="button" disabled={busy} onClick={() => void mutate(`transactions/${prompt.id}`, "PATCH", { category: prompt.category, createRule: true }, "Merchant rule saved.")}>Save rule for {prompt.merchant}</button></div>}
-    {tab !== "rules" ? <Panel title={review ? "Needs Review" : "Transaction Activity"} subtitle={review
+    {tab !== "rules" ? <Panel title={pending ? "Pending Transactions & Transfers" : review ? "Needs Review" : "Transaction Activity"} subtitle={pending
+      ? "Pending purchases, transfers, and credit card payments synced from Plaid across all dates." : review
       ? `New, uncategorized, or large transactions${activity.data ? ` (${money(activity.data.largeTransaction)} or more)` : ""} across all dates.`
       : "Use the time period selector above to view a range or a specific month."} action={<ExportLinks type="transactions" query={query} />}>
       <div className="filters transaction-filters">
@@ -163,8 +166,8 @@ export default function Transactions({ initialCategory, initialPeriod }: { initi
         <label className="account-filter"><span>Account</span><select value={account} onChange={e => setAccount(e.target.value)}><option value="">All accounts</option>{activity.data?.accounts.map(item => <option value={item.id} key={item.id}>{item.label}</option>)}</select></label>
         <label><span>Tag</span><select value={tag} onChange={e => setTag(e.target.value)}><option value="">All tags</option>{tags.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
         <label><span>Search</span><span className="input-icon"><Search size={15} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Merchant or description" /></span></label>
-        <label className="checkbox"><input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} />Show hidden CC payments & transfers</label>
-        {!review && <label className="checkbox"><input type="checkbox" checked={returned} onChange={e => setReturned(e.target.checked)} />Show returned / excluded</label>}
+        {!pending && <label className="checkbox"><input type="checkbox" checked={hidden} onChange={e => setHidden(e.target.checked)} />Show hidden CC payments & transfers</label>}
+        {!pending && !review && <label className="checkbox"><input type="checkbox" checked={returned} onChange={e => setReturned(e.target.checked)} />Show returned / excluded</label>}
       </div>
       {!review && !loading && activity.data && <TransactionTotals {...activity.data.totals} />}
       {review && rows.length > 0 && <div className="review-toolbar">
@@ -201,6 +204,7 @@ export default function Transactions({ initialCategory, initialPeriod }: { initi
             </td>
             <td role="cell" className="transaction-status">
               <div className="transaction-badges">{status && <span className="badge">{status}</span>}
+                {Boolean(row.is_pending) && <span className="badge">Pending</span>}
                 {Boolean(row.is_returned) && <span className="badge">{row.return_pair_id !== null ? "Returned pair" : "Returned / excluded"}</span>}
                 {row.reviewReasons.map(reason => <span className="badge review-reason" key={reason}>{reason}</span>)}
                 {Boolean(row.is_returned) && <button type="button" className="button" disabled={busy} aria-label={`Restore ${label}`}
@@ -214,7 +218,7 @@ export default function Transactions({ initialCategory, initialPeriod }: { initi
             {review && <td role="cell" className="transaction-review-action"><button className="button" aria-label={`Mark ${label} reviewed`} disabled={busy} onClick={() => void markReviewed([row.id])}><Check size={15} />Mark reviewed</button></td>}
           </tr>;
         })}
-      </tbody></table></div> : !activity.error && <Empty>{review ? "No transactions need review with these filters." : "No transactions match these filters."}</Empty>}
+      </tbody></table></div> : !activity.error && <Empty>{pending ? "No pending transactions or transfers match these filters." : review ? "No transactions need review with these filters." : "No transactions match these filters."}</Empty>}
     </Panel> : <Panel title="Merchant Rules" subtitle="Case-insensitive patterns apply to matching merchant names.">
       <form className="filters" onSubmit={add}>
         <label><span>Merchant pattern</span><input name="pattern" required maxLength={160} placeholder="e.g. Blue Bottle" /></label>

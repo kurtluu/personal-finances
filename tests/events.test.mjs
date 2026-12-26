@@ -214,20 +214,28 @@ test("Plaid sync moves event assignments from pending to posted transactions", a
     db.prepare("DELETE FROM plaid_items WHERE item_id=?").run(itemId);
   });
   const charge = { account_id: "event-account", date: "2026-12-19", name: "Lift ticket", amount: 65 };
-  plaidPage = { added: [{ ...charge, transaction_id: "pending-ticket", pending: true }], modified: [], removed: [],
+  const rental = { ...charge, name: "Ski rental", transaction_id: "rental", pending: true };
+  plaidPage = { added: [{ ...charge, transaction_id: "pending-ticket", pending: true }, rental], modified: [], removed: [],
     has_more: false, next_cursor: "pending" };
-  assert.equal((await syncWithPlaid(db)).synced, 1);
+  assert.equal((await syncWithPlaid(db)).synced, 2);
   const idFor = db.prepare("SELECT id FROM transactions WHERE plaid_transaction_id=?").pluck();
+  const isPending = db.prepare("SELECT is_pending FROM transactions WHERE plaid_transaction_id=?").pluck();
   const pendingId = idFor.get("pending-ticket");
+  const rentalId = idFor.get("rental");
+  assert.equal(isPending.get("pending-ticket"), 1);
+  assert.equal(isPending.get("rental"), 1);
   const { id } = await request("events", { method: "POST", body: { name: "Ski day", demo: false } });
   await request("assignment", { method: "PATCH", id: pendingId, body: { event_id: id } });
 
   const posted = { ...charge, amount: 68, transaction_id: "posted-ticket", pending_transaction_id: "pending-ticket", pending: false };
-  plaidPage = { added: [posted], modified: [], removed: [{ transaction_id: "pending-ticket" }], has_more: false, next_cursor: "posted" };
-  assert.equal((await syncWithPlaid(db)).synced, 1);
+  plaidPage = { added: [posted], modified: [{ ...rental, pending: false }], removed: [{ transaction_id: "pending-ticket" }], has_more: false, next_cursor: "posted" };
+  assert.equal((await syncWithPlaid(db)).synced, 2);
   assert.equal(idFor.get("pending-ticket"), undefined);
   const postedId = idFor.get("posted-ticket");
   assert.notEqual(postedId, pendingId);
+  assert.equal(isPending.get("posted-ticket"), 0);
+  assert.equal(idFor.get("rental"), rentalId);
+  assert.equal(isPending.get("rental"), 0);
   const detail = await request("event", { id });
   assert.deepEqual(detail.transactions.map(row => [row.id, row.amount]), [[postedId, 68]]);
 });

@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS ${name} (
   merchant_name TEXT NOT NULL, original_merchant_name TEXT, description TEXT NOT NULL, amount REAL NOT NULL,
   category TEXT NOT NULL, original_category TEXT NOT NULL, is_transfer INTEGER NOT NULL DEFAULT 0,
   is_cc_payment INTEGER NOT NULL DEFAULT 0, is_recurring INTEGER NOT NULL DEFAULT 0,
+  is_pending INTEGER NOT NULL DEFAULT 0,
   card_id INTEGER REFERENCES credit_cards(id), estimated_points REAL NOT NULL DEFAULT 0,
   source TEXT NOT NULL, notes TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   category_override TEXT, transfer_override INTEGER, cc_payment_override INTEGER,
@@ -351,6 +352,9 @@ export function getDb(): Db {
       db.exec(`ALTER TABLE transactions ADD COLUMN is_returned INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE transactions ADD COLUMN returned_override INTEGER;
         ALTER TABLE transactions ADD COLUMN return_pair_id INTEGER;`);
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('transactions') WHERE name='is_pending'").get()) {
+      db.exec("ALTER TABLE transactions ADD COLUMN is_pending INTEGER NOT NULL DEFAULT 0");
     }
     if (!db.prepare("SELECT 1 FROM pragma_table_info('recurring_schedules') WHERE name='detected_merchant_name'").get()) {
       db.exec("ALTER TABLE recurring_schedules ADD COLUMN detected_merchant_name TEXT COLLATE NOCASE");
