@@ -1,6 +1,6 @@
-import { ApiError } from "./api";
+import { ApiError, idOf } from "./api";
 import { cardCatalog, findCardTemplate, type CardDetails } from "./card-catalog";
-import { earningRate, rewardCategories, type Category, type RateRules, type RewardCard } from "./categories";
+import { earningRate, estimatePoints, rewardCategories, type Category, type RateRules, type RewardCard } from "./categories";
 import { dataScope, isDemo, visibleSpending, type Db } from "./db";
 import { reclassify, ruleCategory } from "./transactions";
 import { capPeriods, whichCardCategories, type CapPeriod, type CategorySpend, type RankingCredit, type RuleOverride } from "./which-card";
@@ -8,6 +8,11 @@ import { categoryRules, transactionRewardCategories } from "./which-card-catalog
 
 export type StatementCredit = { name: string; amount: number; used: number; cadence?: string; notes?: string; expiresOn?: string };
 export type CardPerk = { name: string; category: string; detail: string };
+export type CreditAccount = {
+  id: number; name: string; institution_name: string; mask: string | null; card_id: number | null; source: string;
+};
+
+const creditAccountFields = "id, name, institution AS institution_name, mask, card_id, source";
 
 type Card = RewardCard & {
   name: string;
@@ -94,7 +99,9 @@ export function cardsReport(db: Db, now = new Date()) {
     }).sort((a, b) => b.returnPercent - a.returnPercent || b.rate - a.rate),
   }));
   const ruleOverrides = db.prepare("SELECT * FROM card_rule_overrides ORDER BY card_id, category").all() as RuleOverride[];
-  return { demo, cards, catalog: cardCatalog, recommendations, ruleOverrides, estimatedCategorySpend: estimateCategorySpend(db, demo, now) };
+  const creditAccounts = db.prepare(`SELECT ${creditAccountFields} FROM accounts
+    WHERE type='credit' AND ${dataScope(demo)} ORDER BY institution, name, id`).all() as CreditAccount[];
+  return { demo, cards, creditAccounts, catalog: cardCatalog, recommendations, ruleOverrides, estimatedCategorySpend: estimateCategorySpend(db, demo, now) };
 }
 
 export function nonnegative(value: unknown, label: string, max = Number.MAX_SAFE_INTEGER) {
@@ -277,6 +284,33 @@ export function deleteCard(db: Db, id: number) {
     db.prepare("DELETE FROM card_rule_overrides WHERE card_id=?").run(id);
     db.prepare("DELETE FROM credit_cards WHERE id=?").run(id);
     return { deleted: true };
+  }).immediate();
+}
+
+export function linkAccountToCard(db: Db, accountId: string, cardId: string | null) {
+  const id = idOf(accountId);
+  const cardKey = cardId === null ? null : idOf(cardId);
+  return db.transaction(() => {
+    const account = db.prepare(`SELECT type FROM accounts WHERE id=? AND ${dataScope(isDemo(db))}`).get(id) as
+      { type: string } | undefined;
+    if (!account) throw new ApiError("Account not found.", 404);
+    if (account.type !== "credit") throw new ApiError("Only credit accounts can be linked to cards.");
+    const card = cardKey === null ? undefined : db.prepare("SELECT * FROM credit_cards WHERE id=?").get(cardKey) as RewardCard | undefined;
+    if (cardKey !== null && !card) throw new ApiError("Card not found.", 404);
+
+    const updated = db.prepare(`UPDATE accounts SET card_id=? WHERE id=? RETURNING ${creditAccountFields}`).get(cardKey, id) as CreditAccount;
+    if (!card) {
+      db.prepare("UPDATE transactions SET card_id=NULL, estimated_points=0 WHERE account_id=?").run(id);
+    } else {
+      const transactions = db.prepare(`SELECT id, category, COALESCE(original_merchant_name, merchant_name) AS merchant, amount,
+        (is_transfer OR is_cc_payment OR hidden_by_rule OR is_returned) AS hidden FROM transactions WHERE account_id=?`).all(id) as
+        { id: number; category: string; merchant: string; amount: number; hidden: number }[];
+      const update = db.prepare("UPDATE transactions SET card_id=?, estimated_points=? WHERE id=?");
+      for (const txn of transactions) {
+        update.run(cardKey, estimatePoints(card, txn.category, txn.merchant, txn.amount, Boolean(txn.hidden)), txn.id);
+      }
+    }
+    return { account: updated };
   }).immediate();
 }
 

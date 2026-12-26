@@ -8,6 +8,7 @@ import { useFinance } from "@/components/shell";
 import { Empty, Feedback, Loading, PageHeading, Panel, Stat } from "@/components/ui";
 import { WhichCardSearch } from "@/components/which-card-search";
 import type { CardDetails, CardTemplate } from "@/lib/card-catalog";
+import type { CreditAccount } from "@/lib/cards";
 import { categories, earningRate } from "@/lib/categories";
 import type { CategorySpend, RankingCard, RuleOverride } from "@/lib/which-card";
 import { CardWalletEditor } from "./card-editor";
@@ -19,6 +20,7 @@ type Card = Parameters<typeof earningRate>[0] & RankingCard & CardDetails & {
 type Pick = { id: number; name: string; rate: number; returnPercent: number };
 type Report = {
   cards: Card[]; recommendations: { label: string; category: string; cards: Pick[] }[];
+  creditAccounts: CreditAccount[];
   ruleOverrides: RuleOverride[]; estimatedCategorySpend: Record<number, CategorySpend>; catalog: CardTemplate[];
 };
 
@@ -47,18 +49,58 @@ function EarningRates({ card }: { card: Card }) {
   </div>;
 }
 
-function CardPanel({ card, onSave, onEdit }: { card: Card; onSave: () => void; onEdit: () => void }) {
+function accountLabel(account: CreditAccount) {
+  return [account.name, ...(account.institution_name === account.name ? [] : [account.institution_name]),
+    ...(account.mask ? [`•••• ${account.mask}`] : [])].join(" · ");
+}
+
+function AccountLinkForm({ label, options, onSubmit }: {
+  label: string; options?: { id: number; name: string }[]; onSubmit: (value: string) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const action = options ? "Link" : "Unlink";
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const value = String(new FormData(form).get("target") ?? "");
+    if (options && !value) return;
+    setBusy(true); setError(undefined);
+    try {
+      await onSubmit(value);
+      form.reset();
+    } catch (e) { setError(errorText(e)); }
+    finally { setBusy(false); }
+  }
+  return <form className="account-link-form" onSubmit={submit}>
+    <div className="button-row">
+      {options && <select aria-label={label} name="target" required disabled={busy} defaultValue="">
+        <option value="" disabled>{label}</option>
+        {options.map(option => <option value={option.id} key={option.id}>{option.name}</option>)}
+      </select>}
+      <button className="button" disabled={busy} aria-label={options ? undefined : label}>{busy ? `${action}ing…` : action}</button>
+    </div>
+    <Feedback error={error} />
+  </form>;
+}
+
+type SetCardLink = (accountId: number | string, cardId: number | string | null) => Promise<void>;
+
+function CardPanel({ card, cards, accounts, setCardLink, onSave, onEdit }: {
+  card: Card; cards: Card[]; accounts: CreditAccount[]; setCardLink: SetCardLink; onSave: () => void; onEdit: () => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [removeError, setRemoveError] = useState<string>();
   const supportsQuarter = !card.catalog_slug || ["chase-freedom-flex", "discover-it-cash-back"].includes(card.catalog_slug);
   const remove = async () => {
-    setBusy(true); setError(undefined);
+    setBusy(true); setRemoveError(undefined);
     try {
       await apiRequest(`cards/${card.id}`, "DELETE");
       onSave();
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setRemoveError(errorText(e)); }
     finally { setBusy(false); }
   };
   const edit = async (event: FormEvent<HTMLFormElement>) => {
@@ -84,8 +126,33 @@ function CardPanel({ card, onSave, onEdit }: { card: Card; onSave: () => void; o
   const creditCount = card.statement_credits.length;
   const perkCount = card.perks.length;
   const artwork = cardArtwork.get(card.catalog_slug ?? card.slug);
-  return <Panel title={card.name} subtitle={card.issuer + " · " + card.points_currency} action={!artwork && <span className="card-icon" style={{ color: card.color }}><CreditCard size={23} /></span>}>
+  const linked = accounts.filter(account => account.card_id === card.id);
+  const available = accounts.filter(account => account.card_id !== card.id).map(account => {
+    const prior = cards.find(other => other.id === account.card_id);
+    return { id: account.id, name: `${accountLabel(account)}${prior ? ` — linked to ${prior.name}` : ""}` };
+  });
+  return <Panel title={card.name} subtitle={card.issuer + " · " + card.points_currency} action={<div className="button-row card-header-actions">
+    {!artwork && <span className="card-icon" style={{ color: card.color }}><CreditCard size={23} /></span>}
+    <button type="button" className="button" disabled={busy} onClick={onEdit}>Edit</button>
+    <button type="button" className="button danger" disabled={busy} onClick={() => { setRemoveError(undefined); setConfirmDelete(true); }}>Remove card</button>
+  </div>}>
+    {confirmDelete && <div className="wallet-delete">
+      <Feedback error={removeError} />
+      <p>Remove {card.name} from your wallet? Your transactions will stay, but their card and reward estimates will be removed.</p>
+      <div className="button-row">
+        <button type="button" className="button danger" disabled={busy} onClick={remove}>{busy ? "Removing…" : "Confirm removal"}</button>
+        <button type="button" className="button" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
+      </div>
+    </div>}
     {artwork && <Image className="card-artwork" src={artwork} width={640} height={404} alt={`${card.name} credit card`} unoptimized />}
+    <div className="card-account-links">
+      <h3>Linked credit accounts</h3>
+      {linked.length ? <ul>{linked.map(account => <li key={account.id} className="account-link-row">
+        <span>{accountLabel(account)}</span>
+        <AccountLinkForm label={`Unlink ${accountLabel(account)}`} onSubmit={() => setCardLink(account.id, null)} />
+      </li>)}</ul> : <p className="card-detail-note">No linked credit accounts.</p>}
+      {available.length > 0 && <AccountLinkForm label="Choose a credit account" options={available} onSubmit={value => setCardLink(value, card.id)} />}
+    </div>
     <div className="card-values"><span>Estimated earned <b>{count(card.estimated_points)}</b> <small>{money(card.estimated_value)}</small></span><span>Manual balance value <b>{money(card.manual_value)}</b></span></div>
     <form onSubmit={edit}>
       <Feedback error={error} />
@@ -128,17 +195,8 @@ function CardPanel({ card, onSave, onEdit }: { card: Card; onSave: () => void; o
       </details>
       <div className="card-actions">
         <button className="button" disabled={busy}>Save tracking</button>
-        <button type="button" className="button" disabled={busy} onClick={onEdit}>Edit</button>
-        <button type="button" className="button danger" disabled={busy} onClick={() => setConfirmDelete(true)}>Delete</button>
         {saved && <span className="emerald" role="status">Saved</span>}
       </div>
-      {confirmDelete && <div className="wallet-delete">
-        <p>Delete {card.name} from your wallet? Your transactions will stay, but their card and reward estimates will be removed.</p>
-        <div className="button-row">
-          <button type="button" className="button danger" disabled={busy} onClick={remove}>{busy ? "Deleting…" : "Delete card"}</button>
-          <button type="button" className="button" disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</button>
-        </div>
-      </div>}
     </form>
   </Panel>;
 }
@@ -148,6 +206,11 @@ export default function CardsPage() {
   const { data, error } = useResource<Report>("cards", version);
   const [editor, setEditor] = useState<"add" | number>();
   const selected = data?.cards.find(card => card.id === editor);
+  const unlinked = data?.creditAccounts.filter(account => account.card_id === null) ?? [];
+  const setCardLink: SetCardLink = async (accountId, cardId) => {
+    await apiRequest(`accounts/${accountId}`, "PATCH", { card_id: cardId === null ? null : String(cardId) });
+    refresh();
+  };
   const total = (fn: (card: Card) => number) => data?.cards.reduce((sum, card) => sum + fn(card), 0) ?? 0;
   const fees = total(card => card.annual_fee);
   const credits = total(card => card.statement_credits.reduce((sum, credit) => sum + credit.used, 0));
@@ -167,6 +230,14 @@ export default function CardsPage() {
     {!data ? !error && <Loading /> : <>
       {(editor === "add" || selected) && <CardWalletEditor key={editor} card={selected} catalog={data.catalog}
         added={data.cards.flatMap(card => card.catalog_slug ? [card.catalog_slug] : [])} onSave={refresh} onClose={() => setEditor(undefined)} />}
+      {unlinked.length > 0 && <Panel title="Unlinked credit accounts" className="section-gap"
+        subtitle={data.cards.length ? "Link these accounts to a card to estimate rewards on their transactions." : "Add a card to start tracking rewards for these accounts."}
+        action={!data.cards.length && <button className="button" type="button" onClick={() => setEditor("add")}>Add Card</button>}>
+        <ul>{unlinked.map(account => <li key={account.id} className="account-link-row">
+          <span>{accountLabel(account)}</span>
+          {data.cards.length > 0 && <AccountLinkForm label="Choose a card" options={data.cards} onSubmit={cardId => setCardLink(account.id, cardId)} />}
+        </li>)}</ul>
+      </Panel>}
       <WhichCardSearch cards={data.cards} overrides={data.ruleOverrides} estimatedCategorySpend={data.estimatedCategorySpend}
         artwork={cardArtwork} onSave={refresh} />
       <div className="stats-grid">
@@ -181,7 +252,8 @@ export default function CardsPage() {
         </div> : <Empty>No card recommendations yet.</Empty>}
       </Panel>
       {data.cards.length
-        ? <div className="two-grid cards-grid">{data.cards.map(card => <CardPanel key={card.id} card={card} onSave={refresh} onEdit={() => setEditor(card.id)} />)}</div>
+        ? <div className="two-grid cards-grid">{data.cards.map(card => <CardPanel key={card.id} card={card}
+          cards={data.cards} accounts={data.creditAccounts} setCardLink={setCardLink} onSave={refresh} onEdit={() => setEditor(card.id)} />)}</div>
         : <Panel title="Your wallet"><Empty>No cards yet. Use Add Card to get started.</Empty></Panel>}
     </>}
   </>;

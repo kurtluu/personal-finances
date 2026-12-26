@@ -81,11 +81,12 @@ export async function importCsv(db: Db, source: CsvSource, text: string, options
       if (group.samples.length < 5) group.samples.push({ row, detail: detail.length > 160 ? `${detail.slice(0, 159)}…` : detail });
     };
     const occurrences = new Map<string, number>();
-    const cardId = format.card ? catalogCardId(db, format.card) : undefined;
-    const apply = classifier(db);
     const existing = (preset
-      ? db.prepare("SELECT id FROM accounts WHERE source=?").get(source)
-      : db.prepare("SELECT id FROM accounts WHERE source=? AND name=?").get(source, format.name)) as { id: number } | undefined;
+      ? db.prepare("SELECT id, card_id FROM accounts WHERE source=?").get(source)
+      : db.prepare("SELECT id, card_id FROM accounts WHERE source=? AND name=?").get(source, format.name)) as
+      { id: number; card_id: number | null } | undefined;
+    const cardId = existing ? existing.card_id : (format.card ? catalogCardId(db, format.card) : null);
+    const apply = classifier(db);
     let accountId: number | bigint | undefined = existing?.id;
     const insert = db.prepare(`INSERT OR IGNORE INTO transactions
       (import_key, account_id, date, merchant_name, original_merchant_name, description, amount, category, original_category,

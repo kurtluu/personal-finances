@@ -243,9 +243,15 @@ input::placeholder, textarea::placeholder { color: #94949f; }
 .wallet-form .form-grid input { min-width: 0; }
 .wallet-form .form-grid input[type=color] { max-width: 75px; }
 .wallet-credit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; margin-bottom: 8px; }
-.wallet-delete { display: grid; gap: 8px; margin-top: 10px; font-size: 13px; }
+.wallet-delete { display: grid; gap: 8px; margin-bottom: 12px; font-size: 13px; }
+.card-account-links { display: grid; gap: 5px; margin: 12px 0; font-size: 13px; }
+.card-account-links h3 { font-weight: 600; }
+.account-link-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 0; overflow-wrap: anywhere; }
+.account-link-form { min-width: 0; max-width: 100%; }
+.account-link-form select { min-width: 0; max-width: 100%; }
 @media (max-width: 520px) {
-  .wallet-editor .button, .wallet-tabs button, .wallet-heading .button, .cards-grid .card-actions .button { min-height: 44px; }
+  .wallet-editor .button, .wallet-tabs button, .wallet-heading .button, .cards-grid .card-actions .button,
+  .card-header-actions .button, .account-link-form .button, .account-link-form select { min-height: 44px; }
   .wallet-form .form-grid input { font-size: 16px; }
   .wallet-credit .form-grid { grid-template-columns: minmax(0, 1fr); }
 }
