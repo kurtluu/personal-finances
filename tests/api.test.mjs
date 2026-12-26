@@ -2526,7 +2526,7 @@ test("credit account links are scoped, backfill rewards, and can be switched or 
   }
 });
 
-test("Plaid sync preserves an existing valid card link and still matches unlinked accounts", async () => {
+test("Plaid matches new accounts and sync preserves existing links and manual unlinks", async () => {
   const require = createRequire(import.meta.url);
   const modules = new Map();
   const plaidAccount = account_id => ({
@@ -2540,12 +2540,13 @@ test("Plaid sync preserves an existing valid card link and still matches unlinke
       async accountsGet() {
         return { data: { accounts: [plaidAccount(linkedId), plaidAccount(unlinkedId)] } };
       }
-      async transactionsSync() {
+      async transactionsSync({ cursor }) {
+        const accounts = cursor ? [unlinkedId] : [linkedId, unlinkedId];
         return { data: {
-          added: [], modified: [linkedId, unlinkedId].map(id => ({
-            account_id: id, transaction_id: `purchase-${id}`, date: "2027-05-01", amount: 10,
+          added: accounts.map(id => ({
+            account_id: id, transaction_id: cursor ? `later-purchase-${id}` : `purchase-${id}`, date: "2027-05-01", amount: 10,
             name: "Restaurant", personal_finance_category: { detailed: "FOOD_AND_DRINK_RESTAURANTS" },
-          })), removed: [], has_more: false, next_cursor: "next-cursor",
+          })), modified: [], removed: [], has_more: false, next_cursor: "next-cursor",
         } };
       }
     },
@@ -2583,15 +2584,22 @@ test("Plaid sync preserves an existing valid card link and still matches unlinke
     const insert = db.prepare(`INSERT INTO accounts (plaid_account_id, plaid_item_id, name, institution, type, source, card_id)
       VALUES (?, 'fixture-item', 'Sapphire Reserve', 'Fixture Bank', 'credit', 'plaid', ?)`);
     insert.run(linkedId, gold);
-    insert.run(unlinkedId, null);
 
     assert.deepEqual(await syncWithPlaid(db), { mode: "sandbox", synced: 2, items: 1, failed: 0 });
     const link = id => db.prepare("SELECT card_id FROM accounts WHERE plaid_account_id=?").pluck().get(id);
     assert.equal(link(linkedId), gold);
     assert.equal(link(unlinkedId), sapphire);
-    const txn = id => db.prepare("SELECT card_id, estimated_points FROM transactions WHERE plaid_transaction_id=?").get(`purchase-${id}`);
-    assert.deepEqual(txn(linkedId), { card_id: gold, estimated_points: 40 });
-    assert.deepEqual(txn(unlinkedId), { card_id: sapphire, estimated_points: 30 });
+    const txn = id => db.prepare("SELECT card_id, estimated_points FROM transactions WHERE plaid_transaction_id=?").get(id);
+    assert.deepEqual(txn(`purchase-${linkedId}`), { card_id: gold, estimated_points: 40 });
+    assert.deepEqual(txn(`purchase-${unlinkedId}`), { card_id: sapphire, estimated_points: 30 });
+
+    const accountId = db.prepare("SELECT id FROM accounts WHERE plaid_account_id=?").pluck().get(unlinkedId);
+    load("cards").linkAccountToCard(db, String(accountId), null);
+    assert.equal(link(unlinkedId), null);
+    assert.deepEqual(await syncWithPlaid(db), { mode: "sandbox", synced: 1, items: 1, failed: 0 });
+    assert.equal(link(unlinkedId), null);
+    assert.deepEqual(txn(`purchase-${unlinkedId}`), { card_id: null, estimated_points: 0 });
+    assert.deepEqual(txn(`later-purchase-${unlinkedId}`), { card_id: null, estimated_points: 0 });
   } finally {
     if (previous === undefined) delete process.env.FINANCES_DB_PATH; else process.env.FINANCES_DB_PATH = previous;
     if (envId === undefined) delete process.env.PLAID_CLIENT_ID; else process.env.PLAID_CLIENT_ID = envId;
