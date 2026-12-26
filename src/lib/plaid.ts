@@ -236,7 +236,7 @@ async function syncItem(db: Db, client: PlaidApi, item: Item) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'plaid')
       ON CONFLICT(plaid_account_id) DO UPDATE SET name=excluded.name, institution=excluded.institution,
       type=excluded.type, subtype=excluded.subtype, balance=excluded.balance, available_balance=excluded.available_balance,
-      credit_limit=excluded.credit_limit, mask=excluded.mask, card_id=excluded.card_id, updated_at=CURRENT_TIMESTAMP`);
+      credit_limit=excluded.credit_limit, mask=excluded.mask, updated_at=CURRENT_TIMESTAMP`);
     const byAccount = new Map<string, { id: number; card_id: number | null }>();
     for (const account of accounts) {
       const type = accountType(account);

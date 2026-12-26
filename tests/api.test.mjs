@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -2536,8 +2537,173 @@ test("the wallet adds catalog cards and copies, validates custom cards, and reta
   }
 });
 
+test("credit account links are scoped, backfill rewards, and can be switched or cleared", async () => {
+  const { cards, creditAccounts: initialAccounts } = await request("cards");
+  const gold = cards.find(card => card.catalog_slug === "amex-gold");
+  const sapphire = cards.find(card => card.catalog_slug === "chase-sapphire-reserve");
+  const db = new Database(dbPath);
+  const fixtureAccounts = [];
+  try {
+    const { account: manual } = await request("accounts", "POST", {
+      name: "Manual credit fixture", institution: "Local Bank", type: "credit", balance: 0,
+    }, 200);
+    fixtureAccounts.push(manual.id);
+    const insertAccount = db.prepare("INSERT INTO accounts (name, institution, type, mask, source) VALUES (?, 'Test Bank', ?, ?, 'plaid')");
+    const { lastInsertRowid: plaid } = insertAccount.run("Credit fixture", "credit", "1234");
+    const { lastInsertRowid: checking } = insertAccount.run("Checking fixture", "checking", null);
+    fixtureAccounts.push(plaid, checking);
+    const insertTxn = db.prepare(`INSERT INTO transactions
+      (account_id, date, merchant_name, description, amount, category, original_category, is_returned, source)
+      VALUES (?, '2027-05-01', ?, '', 10, 'Dining', 'Dining', ?, 'plaid')`);
+    insertTxn.run(plaid, "Dinner", 0);
+    insertTxn.run(plaid, "Returned dinner", 1);
+    insertTxn.run(checking, "Another account", 0);
+    const { creditAccounts, cards: beforeLink } = await request("cards");
+    const accountLink = { id: plaid, name: "Credit fixture", institution_name: "Test Bank", mask: "1234", card_id: null, source: "plaid" };
+    assert.deepEqual(creditAccounts.find(account => account.id === plaid), accountLink);
+    assert.ok(creditAccounts.some(account => account.id === manual.id && account.source === "manual"));
+    assert.ok(creditAccounts.every(account => account.id !== checking && account.source !== "demo"));
+
+    const rows = id => db.prepare("SELECT card_id, estimated_points FROM transactions WHERE account_id=? ORDER BY id").all(id);
+    const accountCard = id => db.prepare("SELECT card_id FROM accounts WHERE id=?").pluck().get(id);
+    const patch = (id, cardId, status = 200) => request(`accounts/${id}`, "PATCH", { card_id: cardId }, status);
+    await patch(checking, String(gold.id), 400);
+    await patch(Number.MAX_SAFE_INTEGER, String(gold.id), 404);
+    await patch(plaid, String(Number.MAX_SAFE_INTEGER), 404);
+    await patch(plaid, gold.id, 400);
+    const demoAccount = initialAccounts.find(account => account.source === "demo");
+    if (demoAccount) await patch(demoAccount.id, String(gold.id), 404);
+    assert.equal(accountCard(plaid), null);
+
+    assert.deepEqual(await patch(plaid, String(gold.id)), { account: { ...accountLink, card_id: gold.id } });
+    assert.equal(accountCard(plaid), gold.id);
+    assert.deepEqual(rows(plaid), [{ card_id: gold.id, estimated_points: 40 }, { card_id: gold.id, estimated_points: 0 }]);
+    const linked = await request("cards");
+    assert.equal(linked.creditAccounts.find(account => account.id === plaid).card_id, gold.id);
+    assert.equal(linked.cards.find(card => card.id === gold.id).estimated_points,
+      beforeLink.find(card => card.id === gold.id).estimated_points + 40);
+    await patch(plaid, String(sapphire.id));
+    assert.deepEqual(rows(plaid), [{ card_id: sapphire.id, estimated_points: 30 }, { card_id: sapphire.id, estimated_points: 0 }]);
+    await patch(manual.id, String(gold.id));
+    assert.equal(accountCard(manual.id), gold.id);
+    await patch(manual.id, null);
+    assert.equal(accountCard(manual.id), null);
+
+    assert.deepEqual(await patch(plaid, null), { account: accountLink });
+    assert.equal(accountCard(plaid), null);
+    assert.deepEqual(rows(plaid), [{ card_id: null, estimated_points: 0 }, { card_id: null, estimated_points: 0 }]);
+    assert.deepEqual(rows(checking), [{ card_id: null, estimated_points: 0 }]);
+
+    const upload = (day, reference) => request("import/csv", "POST", {
+      source: "custom", accountName: "Wallet link CSV fixture",
+      csvText: `Post Date,Payee,Amount (USD),Category,Reference\n2027/05/${day},Dinner,10,Dining,${reference}`,
+    });
+    assert.equal((await upload("01", "first")).imported, 1);
+    const csv = db.prepare("SELECT id FROM accounts WHERE source='custom' AND name='Wallet link CSV fixture'").pluck().get();
+    fixtureAccounts.push(csv);
+    await patch(csv, String(gold.id));
+    assert.equal((await upload("02", "second")).imported, 1);
+    assert.deepEqual(rows(csv), [{ card_id: gold.id, estimated_points: 40 }, { card_id: gold.id, estimated_points: 40 }]);
+    await patch(csv, null);
+    assert.equal((await upload("03", "third")).imported, 1);
+    assert.deepEqual(rows(csv), Array(3).fill({ card_id: null, estimated_points: 0 }));
+  } finally {
+    for (const id of fixtureAccounts) {
+      db.prepare("DELETE FROM transactions WHERE account_id=?").run(id);
+      db.prepare("DELETE FROM accounts WHERE id=?").run(id);
+    }
+    db.close();
+  }
+});
+
+test("Plaid matches new accounts and sync preserves existing links and manual unlinks", async () => {
+  const require = createRequire(import.meta.url);
+  const modules = new Map();
+  const plaidAccount = account_id => ({
+    account_id, name: "Sapphire Reserve", type: "credit", subtype: "credit card", balances: { current: 25, limit: 1000 },
+  });
+  const linkedId = "plaid-linked-fixture";
+  const unlinkedId = "plaid-unlinked-fixture";
+  const plaid = {
+    ...require("plaid"),
+    PlaidApi: class {
+      async accountsGet() {
+        return { data: { accounts: [plaidAccount(linkedId), plaidAccount(unlinkedId)] } };
+      }
+      async transactionsSync({ cursor }) {
+        const accounts = cursor ? [unlinkedId] : [linkedId, unlinkedId];
+        return { data: {
+          added: accounts.map(id => ({
+            account_id: id, transaction_id: cursor ? `later-purchase-${id}` : `purchase-${id}`, date: "2027-05-01", amount: 10,
+            name: "Restaurant", personal_finance_category: { detailed: "FOOD_AND_DRINK_RESTAURANTS" },
+          })), modified: [], removed: [], has_more: false, next_cursor: "next-cursor",
+        } };
+      }
+    },
+  };
+  function load(name) {
+    if (modules.has(name)) return modules.get(name);
+    const exports = {};
+    modules.set(name, exports);
+    const source = readFileSync(new URL(`../src/lib/${name}.ts`, import.meta.url), "utf8");
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+    });
+    new Function("require", "exports", outputText)(id => id === "plaid" ? plaid :
+      id.startsWith("./") ? load(id.slice(2)) : require(id), exports);
+    return exports;
+  }
+  const fixtureDir = mkdtempSync(join(dir, "plaid-preserves-card-"));
+  const previous = process.env.FINANCES_DB_PATH;
+  const envId = process.env.PLAID_CLIENT_ID;
+  const envSecret = process.env.PLAID_SECRET;
+  let db;
+  try {
+    process.env.FINANCES_DB_PATH = join(fixtureDir, "fixture.db");
+    delete process.env.PLAID_CLIENT_ID;
+    delete process.env.PLAID_SECRET;
+    db = load("db").getDb();
+    const { syncWithPlaid } = load("plaid");
+    const encrypted = encryptSecret("fixture-token", db.name);
+    db.prepare("INSERT INTO plaid_settings (id, client_id, secret, env) VALUES (1, 'fixture-client', ?, 'sandbox')").run(encrypted);
+    db.prepare(`INSERT INTO plaid_items (item_id, institution_name, access_token, product, mode)
+      VALUES ('fixture-item', 'Fixture Bank', ?, 'transactions', 'sandbox')`).run(encrypted);
+    const cardId = slug => db.prepare("SELECT id FROM credit_cards WHERE slug=?").pluck().get(slug);
+    const gold = cardId("amex-gold");
+    const sapphire = cardId("chase-sapphire-reserve");
+    const insert = db.prepare(`INSERT INTO accounts (plaid_account_id, plaid_item_id, name, institution, type, source, card_id)
+      VALUES (?, 'fixture-item', 'Sapphire Reserve', 'Fixture Bank', 'credit', 'plaid', ?)`);
+    insert.run(linkedId, gold);
+
+    assert.deepEqual(await syncWithPlaid(db), { mode: "sandbox", synced: 2, items: 1, failed: 0 });
+    const link = id => db.prepare("SELECT card_id FROM accounts WHERE plaid_account_id=?").pluck().get(id);
+    assert.equal(link(linkedId), gold);
+    assert.equal(link(unlinkedId), sapphire);
+    const txn = id => db.prepare("SELECT card_id, estimated_points FROM transactions WHERE plaid_transaction_id=?").get(id);
+    assert.deepEqual(txn(`purchase-${linkedId}`), { card_id: gold, estimated_points: 40 });
+    assert.deepEqual(txn(`purchase-${unlinkedId}`), { card_id: sapphire, estimated_points: 30 });
+
+    const accountId = db.prepare("SELECT id FROM accounts WHERE plaid_account_id=?").pluck().get(unlinkedId);
+    load("cards").linkAccountToCard(db, String(accountId), null);
+    assert.equal(link(unlinkedId), null);
+    assert.deepEqual(await syncWithPlaid(db), { mode: "sandbox", synced: 1, items: 1, failed: 0 });
+    assert.equal(link(unlinkedId), null);
+    assert.deepEqual(txn(`purchase-${unlinkedId}`), { card_id: null, estimated_points: 0 });
+    assert.deepEqual(txn(`later-purchase-${unlinkedId}`), { card_id: null, estimated_points: 0 });
+  } finally {
+    if (previous === undefined) delete process.env.FINANCES_DB_PATH; else process.env.FINANCES_DB_PATH = previous;
+    if (envId === undefined) delete process.env.PLAID_CLIENT_ID; else process.env.PLAID_CLIENT_ID = envId;
+    if (envSecret === undefined) delete process.env.PLAID_SECRET; else process.env.PLAID_SECRET = envSecret;
+    db?.close();
+    delete globalThis.financesDb;
+    rmSync(fixtureDir, { recursive: true, force: true });
+  }
+});
+
 test("deleting all starter cards leaves an empty wallet after restart and demo reset", async () => {
+  assert.ok((await request("cards")).cards.some(card => card.catalog_slug === "amex-gold"));
   for (const card of (await request("cards")).cards) await request(`cards/${card.id}`, "DELETE");
+  assert.deepEqual((await request("cards")).cards, []);
   await stopServer();
   await startServer();
   await request("sync", "POST", { action: "reset_demo" });
