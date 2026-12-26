@@ -22,7 +22,9 @@ function loadTransactions(activity, initialCategory = "", overrides = {}) {
       if (name === "@/components/shell") return { useFinance: () => ({ transactionsPeriod: { range: "all" }, refresh: overrides.refresh }) };
       if (name === "@/components/data") return { ...loadSource("components/data"), ...overrides.data, useResource: path => {
         if (!path.startsWith("transactions?")) return {};
-        assert.equal(new URLSearchParams(path.split("?")[1]).get("category"), initialCategory);
+        const query = new URLSearchParams(path.split("?")[1]);
+        assert.equal(query.get("category"), initialCategory);
+        overrides.onQuery?.(query);
         return activity;
       } };
       return name.startsWith("@/") ? loadSource(name.slice(2)) : loadPackage(name);
@@ -80,6 +82,52 @@ test("empty, loading and failed Transactions results show no row numbers", () =>
     assert.ok(html.includes(message));
     assert.doesNotMatch(html, /transaction-number/);
     assert.doesNotMatch(html, /transaction-event/);
+  }
+});
+
+test("the Pending tab queries across all dates and shows totals, status, empty state, and errors", () => {
+  const pendingBadge = /<span class="badge">Pending<\/span>/;
+  for (const [activity, expected] of [
+    [loaded([{ ...transactions[0], is_pending: 1, is_transfer: 1 }]), "Matching transactions"],
+    [loaded([]), "No pending transactions or transfers match these filters."],
+    [{ error: "Could not load pending transactions." }, "Could not load pending transactions."],
+  ]) {
+    const state = [];
+    let hook, query;
+    const Component = loadTransactions(activity, "", {
+      hooks: {
+        useEffect() {},
+        useState(initial) {
+          const index = hook++;
+          if (!(index in state)) state[index] = initial;
+          return [state[index], next => { state[index] = next; }];
+        },
+      },
+      onQuery: next => { query = next; },
+    });
+    const render = () => {
+      hook = 0;
+      return Component({ initialCategory: "" });
+    };
+    const initial = render();
+    assert.equal(query.get("range"), "all");
+    const tabs = initial.props.children.find(node => node?.props["aria-label"] === "Activity view").props.children;
+    assert.deepEqual(tabs.map(tab => tab.props.children), ["Transactions", "Pending", "Needs Review", "Merchant Rules"]);
+    tabs[1].props.onClick();
+    const html = renderToStaticMarkup(render());
+    assert.equal(query.get("pending"), "true");
+    for (const key of ["month", "range", "year", "includeHidden", "includeReturned"]) assert.equal(query.has(key), false);
+    assert.match(html, /aria-pressed="true">Pending<\/button>/);
+    assert.match(html, /Pending Transactions &amp; Transfers/);
+    assert.match(html, /Pending purchases, transfers, and credit card payments synced from Plaid across all dates\./);
+    assert.doesNotMatch(html, /Show hidden CC payments|Show returned \/ excluded/);
+    assert.ok(html.includes(expected));
+    if (activity.data?.transactions.length) {
+      assert.match(html, /<span class="badge">Transfer<\/span>/);
+      assert.match(html, pendingBadge);
+      assert.match(renderToStaticMarkup(initial), pendingBadge);
+    }
+    if (activity.error) assert.doesNotMatch(html, /No pending transactions/);
   }
 });
 

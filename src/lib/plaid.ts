@@ -260,14 +260,15 @@ async function syncItem(db: Db, client: PlaidApi, item: Item) {
     const remove = db.prepare("DELETE FROM transactions WHERE plaid_transaction_id=?");
     const upsert = db.prepare(`INSERT INTO transactions
       (plaid_transaction_id, account_id, date, merchant_name, original_merchant_name, description, amount, category, original_category,
-       is_transfer, is_cc_payment, is_recurring, card_id, estimated_points, source,
+       is_transfer, is_cc_payment, is_recurring, is_pending, card_id, estimated_points, source,
        category_override, transfer_override, cc_payment_override, hidden_by_rule, is_uncategorized, returned_override, review_state)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'plaid', ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'plaid', ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(plaid_transaction_id) DO UPDATE SET account_id=excluded.account_id, date=excluded.date,
       merchant_name=excluded.merchant_name, original_merchant_name=excluded.original_merchant_name,
       description=excluded.description, amount=excluded.amount,
       category=excluded.category, original_category=excluded.original_category, is_transfer=excluded.is_transfer,
       is_cc_payment=excluded.is_cc_payment, is_recurring=excluded.is_recurring, card_id=excluded.card_id,
+      is_pending=excluded.is_pending,
       estimated_points=CASE WHEN transactions.is_returned=1 THEN 0 ELSE excluded.estimated_points END, hidden_by_rule=excluded.hidden_by_rule,
       is_uncategorized=excluded.is_uncategorized RETURNING id`);
     const persist = (txn: Transaction) => {
@@ -287,7 +288,7 @@ async function syncItem(db: Db, client: PlaidApi, item: Item) {
         original_category, card_id: account.card_id, ...overrides });
       const { id } = upsert.get(txn.transaction_id, account.id, txn.date, merchant_name, original_merchant_name, description, txn.amount,
         result.category, original_category, result.is_transfer, result.is_cc_payment, result.is_recurring,
-        account.card_id, result.estimated_points, overrides.category_override, overrides.transfer_override,
+        Number(Boolean(txn.pending)), account.card_id, result.estimated_points, overrides.category_override, overrides.transfer_override,
         overrides.cc_payment_override, result.hidden_by_rule, result.is_uncategorized, overrides.returned_override,
         overrides.review_state) as { id: number };
       if (pending) {

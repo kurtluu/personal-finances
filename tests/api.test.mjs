@@ -324,6 +324,41 @@ test("transaction totals aggregate all matching credits and debits, including hi
   }
 });
 
+test("pending activity includes purchases, transfers, card payments and rule-hidden rows across dates", async () => {
+  const db = new Database(dbPath);
+  const account = db.prepare(`INSERT INTO accounts (name, institution, type, source)
+    VALUES ('Pending Test', 'Test', 'checking', 'plaid')`).run().lastInsertRowid;
+  try {
+    const insert = db.prepare(`INSERT INTO transactions (account_id, date, merchant_name, description, amount,
+      category, original_category, is_transfer, is_cc_payment, hidden_by_rule, is_pending, source)
+      VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, 'plaid')`);
+    insert.run(account, "2026-12-02", "Purchase", 25, "Dining", "Dining", 0, 0, 0, 1);
+    insert.run(account, "2026-11-02", "Transfer", -50, "Transfer", "Transfer", 1, 0, 0, 1);
+    insert.run(account, "2026-10-02", "Card payment", 100, "Transfer", "Transfer", 0, 1, 0, 1);
+    insert.run(account, "2026-09-02", "Rule-hidden charge", 5, "Shopping", "Shopping", 0, 0, 1, 1);
+    insert.run(account, "2026-12-01", "Posted purchase", 10, "Dining", "Dining", 0, 0, 0, 0);
+
+    const query = `accountId=${account}&pending=true`;
+    const pending = await request(`transactions?${query}`);
+    assert.deepEqual(pending.transactions.map(row => [row.merchant_name, row.is_pending]), [
+      ["Purchase", 1], ["Transfer", 1], ["Card payment", 1], ["Rule-hidden charge", 1],
+    ]);
+    assert.deepEqual(pending.totals, { count: 4, inflows: 50, outflows: 130, net: -80 });
+    assert.deepEqual((await request(`transactions?accountId=${account}`)).transactions.map(row => [row.merchant_name, row.is_pending]),
+      [["Purchase", 1], ["Posted purchase", 0]]);
+    assert.deepEqual((await request(`transactions?${query}&search=no-match`)).transactions, []);
+    await request("transactions?pending=true&accountId=invalid", "GET", undefined, 400);
+
+    const exported = await fetch(`${address}/api/export?type=transactions&format=json&${query}`);
+    assert.equal(exported.status, 200);
+    assert.deepEqual(await exported.json(), pending.transactions);
+  } finally {
+    db.prepare("DELETE FROM transactions WHERE account_id=?").run(account);
+    db.prepare("DELETE FROM accounts WHERE id=?").run(account);
+    db.close();
+  }
+});
+
 test("Gas can be selected, assigned by a merchant rule, and reported in Overview", async () => {
   const db = new Database(join(dir, "test.db"));
   const account = db.prepare(`INSERT INTO accounts (name, institution, type, source)
@@ -1947,12 +1982,14 @@ test("a stale review or tag action cannot target a replacement for a deleted tra
       db.exec(`INSERT INTO transactions_legacy SELECT * FROM transactions;
         DROP TABLE transactions;
         ALTER TABLE transactions_legacy RENAME TO transactions;`);
+      db.exec("ALTER TABLE transactions DROP COLUMN is_pending");
     })();
     await startServer();
 
     const find = (name, review = false) => request(`transactions?review=${review}&search=${encodeURIComponent(name)}`);
     const migrated = (await find("Stale review kept")).transactions[0];
     assert.equal(migrated.id, kept);
+    assert.equal(migrated.is_pending, 0);
     assert.deepEqual(migrated.tags, [tag]);
     assert.deepEqual(migrated.reviewReasons, []);
     const stale = (await find("Stale review deleted", true)).transactions[0];
