@@ -4,6 +4,7 @@ import { ChevronDown, Download, Link2, RefreshCw, UploadCloud } from "lucide-rea
 import Script from "next/script";
 import { type FormEvent, useMemo, useRef, useState } from "react";
 import { apiRequest, errorText } from "@/components/data";
+import { PdfUpload } from "@/components/pdf-upload";
 import { useFinance } from "@/components/shell";
 import { Empty, Feedback, Loading, PageHeading, Panel } from "@/components/ui";
 import { accountTypes, detectCsvMapping, maxCsvSize, parseCsv, previewCsv, readCsvMapping, skipLabels,
@@ -31,7 +32,7 @@ type PlaidWindow = Window & { Plaid?: { create: (config: {
 }) => { open: () => void; destroy: () => void } } };
 
 export default function SyncPage() {
-  const { status, statusError, refresh, sync, busy } = useFinance();
+  const { status, statusError, version, refresh, sync, busy } = useFinance();
   const [source, setSource] = useState<Source>("apple_card");
   const [csv, setCsv] = useState("");
   const [fileName, setFileName] = useState("");
@@ -104,7 +105,7 @@ export default function SyncPage() {
     void changeSync({ action: "clear_plaid_config" }, "Saved Plaid credentials removed.", () => setEditing(false));
   }
   async function disconnect(itemId: string, institution: string) {
-    if (!window.confirm(`Disconnect ${institution}? This removes its linked accounts and transaction history from this app. Other Plaid connections and CSV imports will stay intact.`)) return;
+    if (!window.confirm(`Disconnect ${institution}? This removes its linked accounts and transaction history from this app. Other Plaid connections and statement imports into other accounts will stay intact.`)) return;
     setWorking(true); setError(undefined); setMessage("");
     try {
       const { plaidRemovalUnconfirmed } = await apiRequest<{ plaidRemovalUnconfirmed: boolean }>("sync", "POST", { action: "disconnect_plaid", itemId });
@@ -279,6 +280,7 @@ export default function SyncPage() {
           <button className="button primary" disabled={importing || !csv.trim() || (custom && (!preview.rows || !preview.rows.length))}>{importing ? "Importing…" : "Import CSV"}</button>
         </form>
       </Panel>
+      <PdfUpload version={version} refresh={refresh} />
       <details className="panel plaid-panel" open={plaidOpen}>
         <summary onClick={event => { event.preventDefault(); setExpanded(!plaidOpen); }}>
           <span><strong>Automatic Bank Sync (Optional / Advanced)</strong><small>Let Plaid bring in new transactions from eligible accounts.</small></span>

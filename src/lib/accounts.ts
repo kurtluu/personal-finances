@@ -35,6 +35,10 @@ export function listManualAccounts(db: Db) {
   return { accounts: db.prepare(`SELECT ${fields} FROM accounts WHERE source='manual' ORDER BY name, id`).all() };
 }
 
+export function listImportAccounts(db: Db) {
+  return { accounts: db.prepare("SELECT id, name, institution, type, mask FROM accounts WHERE source<>'demo' ORDER BY name, id").all() };
+}
+
 export function createAccount(db: Db, input: Record<string, unknown>) {
   const account = validate(input);
   return db.transaction(() => {

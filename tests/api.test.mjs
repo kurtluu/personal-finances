@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import Database from "better-sqlite3";
 import ts from "typescript";
+import { statementPdf } from "./statement-fixture.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "personal-finances-test-"));
 const dbPath = join(dir, "test.db");
@@ -2780,4 +2781,56 @@ test("custom CSV returns detailed skip reasons, original line numbers, and cappe
     { reason: "pending_status", label: "Pending or incomplete status", count: 1, samples: [{ row: 8, detail: "Status: Pending" }] },
     { ...csvSkip("duplicate", [10, 11, 12, 13, 14]), count: 7 },
   ] });
+});
+
+test("PDF previews without writing, imports into new or existing accounts, and preserves repeated transactions", async () => {
+  const statement = statementPdf([
+    "Statement Date: January 19, 2027", "01/12 COFFEE CAFE -$7.25", "01/12 COFFEE CAFE -$7.25",
+    "01/13 DIRECT DEPOSIT $250.00", "01/14 Unreadable row",
+  ]);
+  const upload = async (action, options = {}, expected = 200, bytes = statement, headers) => {
+    const form = new FormData();
+    form.set("file", new Blob([bytes], { type: "application/pdf" }), "statement.pdf");
+    form.set("action", action);
+    for (const [key, value] of Object.entries(options)) form.set(key, value);
+    const res = await fetch(`${address}/api/import/pdf`, { method: "POST", body: form, headers });
+    const body = await res.json();
+    assert.equal(res.status, expected, JSON.stringify(body));
+    return body;
+  };
+  const db = new Database(dbPath);
+  const name = "PDF Import Fixture";
+  const checking = { accountName: name, accountType: "checking", flipSign: "true" };
+  try {
+    const preview = await upload("preview");
+    assert.deepEqual(preview.rows.map(row => row.amount), [-7.25, -7.25, 250]);
+    assert.equal(preview.skippedReasons[0].reason, "invalid_amount");
+    assert.equal(preview.skippedReasons[0].samples[0].row, 5);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM accounts WHERE source='pdf'").pluck().get(), 0);
+    assert.match((await upload("import", { accountName: name, accountType: "bad" }, 400)).error, /account type/);
+    assert.match((await upload("import", { accountId: "999999" }, 404)).error, /Account not found/);
+    assert.match((await upload("preview", {}, 400, Buffer.from("not a PDF"))).error, /valid PDF/);
+    assert.match((await upload("preview", {}, 403, statement, { "sec-fetch-site": "cross-site" })).error, /Cross-site/);
+    assert.match((await upload("import", checking, 400, statementPdf(["Statement Date: January 19, 2027"]))).error, /No transaction rows/);
+    assert.equal(db.prepare("SELECT COUNT(*) FROM accounts WHERE source='pdf'").pluck().get(), 0);
+
+    const first = await upload("import", checking);
+    assert.deepEqual([first.imported, first.skipped, first.hidden], [3, 1, 0]);
+    const repeat = await upload("import", { accountId: first.accountId, flipSign: "false" });
+    assert.deepEqual([repeat.imported, repeat.skipped], [0, 4]);
+    assert.equal(repeat.skippedReasons.find(group => group.reason === "duplicate").count, 3);
+    assert.equal((await upload("import", checking)).accountId, first.accountId);
+    const other = await upload("import", { ...checking, accountName: name + " 2" });
+    assert.notEqual(other.accountId, first.accountId);
+    assert.equal(other.imported, 3);
+
+    const { accounts } = await request("accounts?for=import");
+    assert.ok(accounts.some(account => account.id === first.accountId && account.type === "checking"));
+    assert.ok(!(await request("accounts")).accounts.some(account => account.id === first.accountId));
+    const saved = db.prepare("SELECT amount, category, import_key FROM transactions WHERE account_id=? ORDER BY id").all(first.accountId);
+    assert.deepEqual(saved.map(row => [row.amount, row.category]), [[7.25, "Dining"], [7.25, "Dining"], [-250, "Income"]]);
+    assert.equal(new Set(saved.map(row => row.import_key)).size, 3);
+  } finally {
+    db.close();
+  }
 });
