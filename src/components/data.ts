@@ -9,7 +9,7 @@ import type { TransactionRange } from "@/lib/transaction-ranges";
 export async function apiRequest<T>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const res = await fetch("/api/" + path, {
     method, signal, cache: "no-store",
-    ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
+    ...(body === undefined ? {} : body instanceof FormData ? { body } : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   const data = await res.json();
   if (res.status === 401 && path !== "auth" && data.error === "Authentication required.") {

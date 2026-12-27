@@ -52,6 +52,6 @@ If you already use Docker, open a terminal in the app folder and run `docker com
 ## Using the App
 
 - **Cards:** Click **Add Card** to pick a popular card or enter your own. Use **Edit** to update the rewards and credits to match what your card actually offers. Reward values are estimates.
-- **Sync:** To import transactions from Apple Card, Apple Cash, or Venmo, choose the matching option and upload a CSV (a spreadsheet file). Imported or connected accounts hide the sample transactions.
+- **Sync:** Import transactions from a CSV or a text-based PDF bank or card statement. For PDFs, review the parsed rows, choose or create an account, and check the amount signs before importing. No external service is required for statement uploads. Imported or connected accounts hide the sample transactions.
 - **Optional bank sync:** You can use Plaid instead of uploading files. It requires your own [Plaid](https://plaid.com) account and approval to connect real banks. For a local setup, the `.env.local` file in the app folder holds those settings. You can leave it alone if you don't want to use Plaid.
 - **Back up your data:** Stop the app before copying the `data` folder to a safe, private place. This folder holds your financial records.
